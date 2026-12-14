@@ -64,13 +64,30 @@ Enforced on the server: $2 per session, $3 per hour across all sessions, 240 cal
 - **Leaderboard and model badges.** Cheapest, fastest and priciest villagers per thought; every line in the Talk tab carries the model that said it.
 - **Nexus report.** The end screen lists every served model with calls, average time, tokens per second and cost, plus money and waiting saved by routing, with a JSON download.
 
+- **Relationship web.** The Village tab draws every villager in a ring by group, with green and red lines for who likes or distrusts whom and dashed lines to you. Tap a node to open that villager.
+- **Gossip you can see.** When a rumor passes from one villager to another, a fading dashed arc shows it on the map.
+- **Daily rounds.** The Villager tab lists each villager's day by the hour, and "Walk to" takes you to where they are now.
+- **Favours.** Chatting can get you a small favour: fetch a good someone needs, or pass a word to a friend. Done favours lift their opinion and their vote; open ones lapse after a day.
+- **Group standing.** Farmers and fishers, the river folk, the hall and the craftsfolk each show how they see you.
+- **Lies get caught.** Spread opposite stories about the same person, or blame two different people, to someone who heard both, and they call you out; nearby villagers cool on you too.
+- **Weather.** Day 1 is sunny, Day 2 rolls sun, rain or fog from the seed, Day 3 is a festival if the village is happy. Rain sends outdoor villagers to the tavern; each villager's prompt gets a weather line.
+- **Night events.** Between days something happens in the dark (a secret meeting, a fight, a lost purse) and goes in the chronicle.
+- **Eight endings.** Beloved, landslide, carried, by a whisker, caught lying, so close, outvoted and sent away. The end screen says which you got and the Village tab counts the ones you've found.
+- **Journal.** Favours, chapel-box clues, news, every claim you made, lies caught, what happened by night, and a notes box of your own.
+- **Save and load.** The game saves itself at nightfall (Settings also has Save now and Load last save), and Continue on the start screen picks it up.
+- **Village codes.** Every game has a code such as `HAM-XQ-WH` (seed, errand, effort). The end screen copies a `?play=` link that starts the same village for a friend.
+- **Villager editor.** Rename nine of the villagers and change their colour and traits; kept in the browser.
+- **Errand editor.** Write your own yes/no motion, two- or three-way choice, or thief to catch, with up to three starting rumors, and share it as a `HAMS1.` code.
+
 ## Layout
 
 ```
 web/            the game (static, ES modules, no build step)
-  core/         simulation, router, villagers, errands, providers, metrics
+  core/         simulation, router, villagers, errands, providers, metrics,
+                village life (weather, favours, lies, endings, codes, editors)
   main.js       drawing, input and panels
-  ui/           router timeline, what-if replay, recap card, phone stick, install
+  ui/           router timeline, what-if replay, recap card, phone stick, install,
+                relationship web, journal, villager and errand editors
   sw.js         offline cache for demo mode
 server/         static server and the /api/think proxy to Fireworks
 tools/          headless runner, session report, icon maker

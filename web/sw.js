@@ -1,6 +1,6 @@
 // Offline play: cache the game files so demo mode runs with no connection.
 // Live calls (api/...) always go to the network and are never cached.
-const CACHE = 'hamlet-v3';
+const CACHE = 'hamlet-v4';
 const FILES = [
   './',
   'core/config.js',
@@ -12,6 +12,7 @@ const FILES = [
   'core/rng.js',
   'core/router.js',
   'core/sim.js',
+  'core/village.js',
   'core/villagers.js',
   'core/world.js',
   'icons/icon-192.png',
@@ -25,6 +26,7 @@ const FILES = [
   'ui/recap.js',
   'ui/timeline.js',
   'ui/touch.js',
+  'ui/village.js',
   'ui/whatif.js',
 ];
 

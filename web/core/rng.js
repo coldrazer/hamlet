@@ -10,6 +10,9 @@ export function makeRng(seed) {
   };
   return {
     next,
+    // for save games: the whole generator is this one number
+    state: () => s,
+    setState: (x) => { s = x >>> 0; },
     int: (a, b) => a + Math.floor(next() * (b - a + 1)),
     range: (a, b) => a + next() * (b - a),
     chance: (p) => next() < p,

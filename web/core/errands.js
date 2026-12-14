@@ -52,6 +52,7 @@ export const SUSPECTS = ['rook', 'elric', 'liesel', 'nils', 'juniper'];
 export function errandOptions(sim) {
   const e = sim.errand;
   if (e.id === 'watch') return SUSPECTS.map((id) => sim.byId[id].first);
+  if (e.candidates && e.custom) return e.candidates.map((id) => sim.byId[id].first);
   return e.options;
 }
 
@@ -80,6 +81,20 @@ export function voteScores(sim, v) {
     if (v.id === 'sela') yes += 0.3;
     if (v.id === 'liesel') yes = -1;
     return { yes: yes + sway, no: 0.3 };
+  }
+  if (e.id === 'custom') {
+    // A player-made errand: kind folk lean yes, tension leans no, the stranger sways.
+    if (e.type === 'yesno') {
+      const base = 0.05 + v.traits.kindness * 0.2 + v.traits.piety * 0.1 - sim.tension / 400;
+      return e.mine === 'no' ? { yes: base + 0.25, no: 0.3 + sway } : { yes: base + sway, no: 0.3 };
+    }
+    const s = {};
+    for (const id of e.candidates) {
+      const c = sim.byId[id];
+      s[c.first] = 0.3 + op(v, c) / 100 + (id === v.id ? 0.6 : 0);
+    }
+    s[sim.byId[e.mineId].first] += sway * 0.8;
+    return s;
   }
   if (e.id === 'kingmaker') {
     const s = {};
@@ -128,7 +143,8 @@ export function standing(sim) {
   const e = sim.errand;
   const n = Object.values(t).reduce((a, b) => a + b, 0) || 1;
   let mine = 0;
-  if (e.id === 'peacemaker' || e.id === 'schemer') mine = t.yes || 0;
+  if (e.id === 'custom') mine = t[e.type === 'yesno' ? e.mine : sim.byId[e.mineId].first] || 0;
+  else if (e.id === 'peacemaker' || e.id === 'schemer') mine = t.yes || 0;
   else if (e.id === 'kingmaker') mine = t.Wren || 0;
   else mine = t[sim.byId[sim.culprit].first] || 0;
   return Math.round(clamp((mine / n) * 100, 0, 100));

@@ -1,0 +1,16 @@
+{
+  "name": "hamlet",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "A village where 20 AI villagers think in real time, routed through Fireworks Nexus Auto.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node server/server.js",
+    "demo": "node server/server.js --demo",
+    "test": "node --test test/*.test.js",
+    "sim:report": "node tools/sim-report.js"
+  }
+}

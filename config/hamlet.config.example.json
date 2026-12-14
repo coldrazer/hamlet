@@ -1,0 +1,9 @@
+{
+  "models": {
+    "auto": "auto",
+    "fast": "accounts/fireworks/models/glm-5p3-flash",
+    "strong": "accounts/fireworks/models/glm-5p3"
+  },
+  "sendReasoningEffort": false,
+  "caps": { "sessionUsd": 2, "hourlyUsd": 3, "publicSessionUsd": 1 }
+}

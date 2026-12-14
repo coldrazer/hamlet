@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hamlet: twenty villagers, all thinking</title>
+<meta name="claude:search" content="A playable top-down village game where twenty AI villagers gossip, trade, hold grudges and vote at a town meeting. You walk the village, talk to villagers and try to win the vote for your errand. A side panel shows which model each villager used, how long it took and what it cost, with lane markers over their heads. Think village life sim, social deduction or AI town.">
+<meta name="description" content="A village where 20 AI characters think in real time, routed through Fireworks Nexus Auto.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="hud">
+  <div class="brand">Hamlet</div>
+  <div class="clock" id="clock">Day 1 · 11:15</div>
+  <div class="errand" id="errandName"></div>
+  <div class="meters" id="meters"></div>
+  <div class="spend" id="spend" title="Model spend this session"></div>
+  <div class="hud-buttons">
+    <button id="pauseBtn" title="Pause (P)">Pause</button>
+    <button id="speedBtn" title="Game speed">1×</button>
+    <button id="zoomBtn" title="Zoom">Zoom</button>
+  </div>
+</header>
+
+<main id="layout">
+  <section id="stage">
+    <canvas id="view" aria-label="The village of Hamlet"></canvas>
+    <div id="meetingBar" hidden></div>
+    <div id="toasts" aria-live="polite"></div>
+    <div id="talk" hidden>
+      <div class="talk-head">
+        <div><strong id="talkName"></strong> <span id="talkRole"></span></div>
+        <div id="talkFeel"></div>
+        <button class="x" id="talkClose" aria-label="Close">✕</button>
+      </div>
+      <div class="talk-actions" id="talkActions"></div>
+      <div class="talk-sub" id="talkSub" hidden></div>
+    </div>
+    <button id="talkHint" hidden>Talk</button>
+  </section>
+
+  <aside id="panel">
+    <nav id="tabs" role="tablist">
+      <button data-tab="models" class="on">Models</button>
+      <button data-tab="router">Router</button>
+      <button data-tab="chronicle">Chronicle</button>
+      <button data-tab="talklog">Talk</button>
+      <button data-tab="inspect">Villager</button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+    <div class="tab on" id="tab-models"></div>
+    <div class="tab" id="tab-router"></div>
+    <div class="tab" id="tab-chronicle"></div>
+    <div class="tab" id="tab-talklog"></div>
+    <div class="tab" id="tab-inspect"><p class="muted">Tap a villager to see what they think.</p></div>
+    <div class="tab" id="tab-settings"></div>
+  </aside>
+</main>
+
+<div id="startScreen" class="overlay">
+  <div class="card wide">
+    <h1>Hamlet</h1>
+    <p class="lede">Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.</p>
+    <h2>Pick your errand</h2>
+    <div id="errandCards" class="errands"></div>
+    <div class="start-row">
+      <label>Models <select id="startProvider"></select></label>
+      <label>Effort <select id="startEffort"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="max">Max</option></select></label>
+      <label>Seed <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
+    </div>
+    <p class="muted small" id="modeNote"></p>
+    <button id="startBtn" class="primary">Enter the village</button>
+    <p class="muted small">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
+  </div>
+</div>
+
+<div id="endScreen" class="overlay" hidden>
+  <div class="card">
+    <h1 id="endTitle"></h1>
+    <p id="endReason"></p>
+    <div id="endStats"></div>
+    <button id="againBtn" class="primary">Play again</button>
+  </div>
+</div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

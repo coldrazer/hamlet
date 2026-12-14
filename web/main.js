@@ -1,0 +1,596 @@
+// Hamlet in the browser: drawing, input and panels around the Sim.
+import { Sim } from './core/sim.js';
+import { W, H, TILE, T, BUILDINGS, PROPS, idx } from './core/world.js';
+import { ERRANDS, projectTally, errandOptions } from './core/errands.js';
+import { LiveProvider } from './core/providers.js';
+import { DEFAULT_SETTINGS, DEMO_SEED } from './core/config.js';
+import { opinionWord, topSuspect } from './core/mind.js';
+import { hashStr, makeRng } from './core/rng.js';
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const usd = (x) => (x < 0.01 ? '$' + x.toFixed(4) : '$' + x.toFixed(3));
+const ms = (x) => (x >= 1000 ? (x / 1000).toFixed(1) + 's' : Math.round(x) + 'ms');
+const INTENT_LABEL = { muse: 'thinking', small_talk: 'small talk', gossip: 'gossip', trade: 'trading', react_player: 'answering you', confront: 'confronting', plot: 'plot turn', vote: 'voting' };
+
+const state = {
+  sim: null,
+  live: false,
+  serverCaps: null,
+  settings: { ...DEFAULT_SETTINGS },
+  errand: 'watch',
+  selected: null,
+  tab: 'models',
+  zoom: matchMedia('(max-width: 860px)').matches ? 'follow' : 'fit',
+  keys: new Set(),
+  sessionId: Math.random().toString(36).slice(2, 12),
+  flashes: new Map(), // villager id -> { lane, until, latency }
+  lastPanel: 0,
+};
+
+// ---------- boot ----------
+async function boot() {
+  try {
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(), 1500);
+    const r = await fetch('api/config', { signal: ctl.signal });
+    if (r.ok) {
+      const cfg = await r.json();
+      state.live = !!cfg.live;
+      state.serverCaps = cfg.caps;
+      state.serverModels = cfg.models;
+    }
+  } catch { /* static host: demo only */ }
+  buildStart();
+  wireInput();
+  requestAnimationFrame(loop);
+}
+
+function buildStart() {
+  const cards = $('#errandCards');
+  cards.innerHTML = '';
+  for (const e of Object.values(ERRANDS)) {
+    const b = document.createElement('button');
+    b.innerHTML = `<b>${esc(e.title)}</b><span>${esc(e.blurb)}</span>`;
+    b.className = e.id === state.errand ? 'on' : '';
+    b.onclick = () => { state.errand = e.id; [...cards.children].forEach((c) => c.classList.remove('on')); b.classList.add('on'); };
+    cards.appendChild(b);
+  }
+  const sel = $('#startProvider');
+  sel.innerHTML = `<option value="demo">Demo: simulated Nexus Auto, no key</option>` + (state.live ? `<option value="live" selected>Live: Fireworks Nexus Auto</option>` : '');
+  const note = () => {
+    $('#modeNote').textContent = sel.value === 'live'
+      ? `Live mode calls Fireworks through this server. Spend stops at $${state.serverCaps?.sessionUsd ?? 2} for this session and the village carries on with simulated replies.`
+      : state.live ? 'Demo mode simulates the models; nothing is billed.' : 'Demo mode: models are simulated in your browser and nothing is billed. Run the Hamlet server with a Fireworks key for live mode.';
+  };
+  sel.onchange = note;
+  note();
+  $('#startBtn').onclick = startGame;
+  $('#againBtn').onclick = () => { $('#endScreen').hidden = true; $('#startScreen').hidden = false; };
+}
+
+function startGame() {
+  const seed = parseInt($('#startSeed').value, 10) || DEMO_SEED;
+  state.settings.provider = $('#startProvider').value;
+  state.settings.effort = $('#startEffort').value;
+  if (state.serverCaps) state.settings.sessionCapUsd = state.serverCaps.sessionUsd;
+  const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
+  const sim = new Sim({ seed, errand: state.errand, settings: state.settings, provider, config: state.serverModels ? { models: state.serverModels } : undefined });
+  state.sim = sim;
+  state.settings = sim.settings;
+  state.selected = null;
+  state.flashes.clear();
+  $('#toasts').innerHTML = '';
+  closeTalk();
+  sim.on('thought', (e) => state.flashes.set(e.villager, { lane: e.lane, until: performance.now() + 700, latency: e.latencyMs }));
+  sim.on('playerLearned', (r) => toast(`You learned: “${r.claim}”`));
+  sim.on('notice', (n) => toast(n, 'warn'));
+  sim.on('offer', (o) => showOffer(o));
+  sim.on('gameover', (g) => setTimeout(() => showEnd(g), 1200));
+  sim.on('day', (d) => toast(`Day ${d} begins.`));
+  sim.on('meeting', () => toast('The meeting has begun. Watch the votes come in.'));
+  $('#errandName').textContent = `Errand: ${sim.errand.title}`;
+  $('#startScreen').hidden = true;
+  $('#endScreen').hidden = true;
+  prerender(sim);
+  renderSettings();
+  setTab(state.tab);
+}
+
+// ---------- drawing ----------
+const canvas = $('#view');
+const ctx = canvas.getContext('2d');
+let ground = null;
+
+function prerender(sim) {
+  ground = document.createElement('canvas');
+  ground.width = W * TILE;
+  ground.height = H * TILE;
+  const g = ground.getContext('2d');
+  const rng = makeRng(sim.seed);
+  const tiles = sim.world.tiles;
+  const C = { [T.GRASS]: '#4f7a3a', [T.PATH]: '#b89a68', [T.WATER]: '#2f5f86', [T.BRIDGE]: '#8a6440', [T.WALL]: '#4f7a3a', [T.FIELD]: '#a99446', [T.TREE]: '#4f7a3a', [T.PLAZA]: '#a79c87', [T.DOCK]: '#7a5a3a', [T.PROP]: '#a79c87' };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = tiles[idx(x, y)];
+    const px = x * TILE, py = y * TILE;
+    g.fillStyle = C[t];
+    g.fillRect(px, py, TILE, TILE);
+    if (t === T.GRASS || t === T.TREE || t === T.WALL) {
+      for (let i = 0; i < 4; i++) { g.fillStyle = rng.chance(0.5) ? '#5a8a42' : '#46703a'; g.fillRect(px + rng.int(0, 14), py + rng.int(0, 14), 2, 2); }
+    } else if (t === T.PATH) {
+      for (let i = 0; i < 3; i++) { g.fillStyle = '#a3865a'; g.fillRect(px + rng.int(0, 14), py + rng.int(0, 14), 2, 1); }
+    } else if (t === T.PLAZA || t === T.PROP) {
+      g.strokeStyle = '#938771'; g.lineWidth = 1;
+      g.strokeRect(px + 0.5, py + 0.5, 8, 8); g.strokeRect(px + 8.5, py + 8.5, 8, 8);
+    } else if (t === T.FIELD) {
+      g.fillStyle = '#8e7b35'; for (let r = 2; r < 16; r += 5) g.fillRect(px, py + r, TILE, 2);
+    } else if (t === T.BRIDGE || t === T.DOCK) {
+      g.fillStyle = '#5e4128'; for (let r = 0; r < 16; r += 4) g.fillRect(px + (t === T.BRIDGE ? r : 0), py + (t === T.DOCK ? r : 0), t === T.BRIDGE ? 1 : 16, t === T.DOCK ? 1 : 16);
+    }
+  }
+  // Trees.
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (tiles[idx(x, y)] !== T.TREE) continue;
+    const cx = x * TILE + 8, cy = y * TILE + 8;
+    g.fillStyle = '#3a2a1a'; g.fillRect(cx - 1, cy + 3, 3, 5);
+    g.fillStyle = '#1f3d22'; g.beginPath(); g.arc(cx, cy, 7, 0, 7); g.fill();
+    g.fillStyle = '#2f5a2c'; g.beginPath(); g.arc(cx - 1, cy - 1, 5, 0, 7); g.fill();
+  }
+  // Buildings.
+  for (const b of BUILDINGS) {
+    const px = b.x * TILE, py = b.y * TILE, w = b.w * TILE, h = b.h * TILE;
+    g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(px + 3, py + 4, w, h);
+    g.fillStyle = '#d9c7a3'; g.fillRect(px, py + h * 0.45, w, h * 0.55);
+    g.fillStyle = b.roof; g.fillRect(px - 1, py, w + 2, h * 0.55);
+    g.fillStyle = 'rgba(255,255,255,0.12)'; for (let r = py + 3; r < py + h * 0.55; r += 4) g.fillRect(px - 1, r, w + 2, 1);
+    g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(px - 1, py + h * 0.55 - 2, w + 2, 2);
+    const dx = b.door[0] * TILE, dy = (b.y + b.h) * TILE;
+    g.fillStyle = '#5a3a22'; g.fillRect(dx + 5, dy - 9, 6, 9);
+    g.fillStyle = '#8fb8d8'; g.fillRect(px + 4, py + h * 0.62, 4, 4); g.fillRect(px + w - 8, py + h * 0.62, 4, 4);
+    if (b.id === 'chapel') { g.fillStyle = '#f1e6d2'; g.fillRect(px + w / 2 - 1, py - 8, 2, 9); g.fillRect(px + w / 2 - 4, py - 5, 8, 2); }
+  }
+  for (const p of PROPS) {
+    const px = p.x * TILE, py = p.y * TILE;
+    if (p.kind === 'well') { g.fillStyle = '#6d6a62'; g.beginPath(); g.arc(px + 8, py + 8, 6, 0, 7); g.fill(); g.fillStyle = '#1f3f5f'; g.beginPath(); g.arc(px + 8, py + 8, 3.5, 0, 7); g.fill(); }
+    if (p.kind === 'stall') { g.fillStyle = '#7a4a2a'; g.fillRect(px + 1, py + 6, 14, 8); g.fillStyle = p.x % 2 ? '#c94f4f' : '#e8d8b0'; g.fillRect(px, py + 2, 16, 5); }
+    if (p.kind === 'wheel') { g.strokeStyle = '#5e4128'; g.lineWidth = 2; g.beginPath(); g.arc(px + 8, py + 8, 7, 0, 7); g.stroke(); g.beginPath(); g.moveTo(px + 1, py + 8); g.lineTo(px + 15, py + 8); g.moveTo(px + 8, py + 1); g.lineTo(px + 8, py + 15); g.stroke(); }
+  }
+}
+
+const SKIN = ['#f1c9a5', '#d9a77e', '#b47a52', '#8a5a3a', '#e8b896'];
+
+function camera() {
+  const r = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(r.width * dpr) || canvas.height !== Math.round(r.height * dpr)) {
+    canvas.width = Math.round(r.width * dpr);
+    canvas.height = Math.round(r.height * dpr);
+  }
+  const worldW = W * TILE, worldH = H * TILE;
+  const fit = Math.min(r.width / worldW, r.height / worldH);
+  let scale = fit, ox, oy;
+  if (state.zoom === 'follow') {
+    scale = Math.max(fit, Math.min(r.width, r.height) / (11 * TILE));
+    const p = state.sim.player;
+    ox = r.width / 2 - (p.x * TILE + 8) * scale;
+    oy = r.height / 2 - (p.y * TILE + 8) * scale;
+    ox = Math.min(0, Math.max(r.width - worldW * scale, ox));
+    oy = Math.min(0, Math.max(r.height - worldH * scale, oy));
+    if (worldW * scale < r.width) ox = (r.width - worldW * scale) / 2;
+    if (worldH * scale < r.height) oy = (r.height - worldH * scale) / 2;
+  } else {
+    ox = (r.width - worldW * scale) / 2;
+    oy = (r.height - worldH * scale) / 2;
+  }
+  return { scale, ox, oy, dpr, w: r.width, h: r.height };
+}
+
+function toScreen(cam, x, y) { return [cam.ox + (x * TILE + 8) * cam.scale, cam.oy + (y * TILE + 8) * cam.scale]; }
+
+function draw(now) {
+  const sim = state.sim;
+  if (!sim || !ground) return;
+  const cam = camera();
+  ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
+  ctx.fillStyle = '#0e0c09';
+  ctx.fillRect(0, 0, cam.w, cam.h);
+  ctx.imageSmoothingEnabled = false;
+  ctx.setTransform(cam.dpr * cam.scale, 0, 0, cam.dpr * cam.scale, cam.dpr * cam.ox, cam.dpr * cam.oy);
+  ctx.drawImage(ground, 0, 0);
+  // Water shimmer.
+  if (!state.settings.reducedMotion) {
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    const t = now / 600;
+    for (let y = 0; y < H; y++) { const x = 36 + Math.round(1.2 * Math.sin(y / 3.5)); if (y === 15 || y === 24) continue; ctx.fillRect((x - 1) * TILE + ((t * 8 + y * 5) % 40), y * TILE + 6, 6, 1); }
+  }
+  // People, sorted by y.
+  const people = [...sim.villagers, sim.player].sort((a, b) => a.y - b.y);
+  for (const p of people) drawPerson(p, now);
+  // Night and dusk.
+  const h = sim.hour();
+  let a = 0, col = '20,20,60';
+  if (h >= 18) { a = Math.min(0.45, (h - 18) / 4 * 0.45); col = h < 20 ? '90,40,20' : '20,20,60'; }
+  if (h < 7) { a = Math.max(0, (7 - h) / 1 * 0.3); }
+  if (a > 0) { ctx.fillStyle = `rgba(${col},${a})`; ctx.fillRect(0, 0, W * TILE, H * TILE); }
+
+  // Screen-space overlays: names and bubbles stay crisp.
+  ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
+  const fs = Math.round(11 * (state.settings.textSize || 1));
+  ctx.font = `${fs}px ui-rounded, system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  if (cam.scale >= 1.3) {
+    ctx.fillStyle = 'rgba(241,230,210,0.55)';
+    for (const b of BUILDINGS) { const [sx, sy] = toScreen(cam, b.x + b.w / 2 - 0.5, b.y + b.h - 0.2); if (b.id.startsWith('cott')) continue; ctx.fillText(b.name, sx, sy); }
+  }
+  const near = sim.nearestVillager(2.5);
+  for (const v of sim.villagers) {
+    if (v === state.selected || v === near) {
+      const [sx, sy] = toScreen(cam, v.x, v.y);
+      ctx.fillStyle = v === near ? '#f0b45a' : '#f1e6d2';
+      ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
+    }
+  }
+  for (const b of sim.bubbles) drawBubble(cam, b, fs);
+}
+
+function drawPerson(p, now) {
+  const sim = state.sim;
+  const cx = p.x * TILE + 8, cy = p.y * TILE + 8;
+  const moving = p.path && p.path.length;
+  const bob = moving && !state.settings.reducedMotion ? Math.sin(now / 90 + hashStr(p.id) % 7) * 0.8 : 0;
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(cx, cy + 6, 5, 2, 0, 0, 7); ctx.fill();
+  if (p === state.selected) { ctx.strokeStyle = '#f0b45a'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(cx, cy + 6, 7, 3, 0, 0, 7); ctx.stroke(); }
+  const body = p.isPlayer ? '#f0b45a' : p.color;
+  ctx.fillStyle = '#2a1e14'; ctx.fillRect(cx - 4.5, cy - 3.5 + bob, 9, 9);
+  ctx.fillStyle = body; ctx.fillRect(cx - 4, cy - 3 + bob, 8, 8);
+  ctx.fillStyle = p.isPlayer ? '#e8b896' : SKIN[hashStr(p.id) % SKIN.length];
+  ctx.beginPath(); ctx.arc(cx, cy - 6 + bob, 3.6, 0, 7); ctx.fill();
+  if (p.isPlayer) { ctx.fillStyle = '#6a3a1a'; ctx.fillRect(cx - 4, cy - 10 + bob, 8, 2); ctx.fillRect(cx - 2, cy - 12 + bob, 4, 2); }
+  if (p.asleep) { ctx.fillStyle = '#f1e6d2'; ctx.font = '6px sans-serif'; ctx.fillText('z', cx + 5, cy - 9); }
+  if (p.isPlayer || !state.settings.showMarkers) return;
+  const flash = state.flashes.get(p.id);
+  const lane = p.thinking || (flash && flash.until > now ? flash.lane : null);
+  if (!lane) return;
+  const pulse = p.thinking && !state.settings.reducedMotion ? 0.55 + 0.45 * Math.sin(now / 110) : 1;
+  const my = cy - 14 + bob;
+  ctx.globalAlpha = pulse;
+  if (lane === 'fast') { ctx.fillStyle = '#3fd0ff'; ctx.beginPath(); ctx.arc(cx, my, 2.4, 0, 7); ctx.fill(); }
+  else { ctx.fillStyle = '#ff5ad9'; ctx.beginPath(); ctx.moveTo(cx, my - 3.4); ctx.lineTo(cx + 3.4, my); ctx.lineTo(cx, my + 3.4); ctx.lineTo(cx - 3.4, my); ctx.closePath(); ctx.fill(); }
+  ctx.globalAlpha = 1;
+}
+
+function drawBubble(cam, b, fs) {
+  const sim = state.sim;
+  const who = b.who === 'player' ? sim.player : sim.byId[b.who];
+  if (!who) return;
+  const [sx, sy0] = toScreen(cam, who.x, who.y);
+  const sy = sy0 - 16 * cam.scale - 6;
+  const maxW = Math.min(220, cam.w * 0.6);
+  const words = b.text.split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW - 14 && line) { lines.push(line); line = w; } else line = t;
+    if (lines.length >= 3) break;
+  }
+  if (line && lines.length < 3) lines.push(line);
+  const lh = fs + 3;
+  const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 14;
+  const bh = lines.length * lh + 8;
+  let bx = Math.max(4, Math.min(cam.w - bw - 4, sx - bw / 2));
+  let by = Math.max(4, sy - bh);
+  const age = sim.clock - b.at;
+  ctx.globalAlpha = Math.min(1, (b.until - sim.clock) / 0.6, age / 0.15);
+  ctx.fillStyle = b.who === 'player' ? '#f0b45a' : '#f6efe2';
+  roundRect(bx, by, bw, bh, 7); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(Math.min(Math.max(sx - 4, bx + 6), bx + bw - 10), by + bh); ctx.lineTo(Math.min(Math.max(sx, bx + 10), bx + bw - 6), by + bh + 5); ctx.lineTo(Math.min(Math.max(sx + 4, bx + 14), bx + bw - 2), by + bh); ctx.fill();
+  if (b.lane && b.who !== 'player') { ctx.fillStyle = b.lane === 'fast' ? '#3fd0ff' : '#ff5ad9'; ctx.fillRect(bx, by + 4, 3, bh - 8); }
+  ctx.fillStyle = '#2a2016';
+  ctx.textAlign = 'left';
+  lines.forEach((l, i) => ctx.fillText(l, bx + 8, by + 4 + (i + 1) * lh - 3));
+  ctx.textAlign = 'center';
+  ctx.globalAlpha = 1;
+}
+
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+// ---------- loop ----------
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  const sim = state.sim;
+  if (sim && !sim.gameOver) {
+    const k = state.keys;
+    sim.player.input.x = (k.has('right') ? 1 : 0) - (k.has('left') ? 1 : 0);
+    sim.player.input.y = (k.has('down') ? 1 : 0) - (k.has('up') ? 1 : 0);
+    sim.step(dt / 2); sim.step(dt / 2);
+    const talkV = state.talkWith;
+    if (talkV && sim.distTo(talkV, sim.player) > 4) closeTalk();
+  }
+  draw(now);
+  if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); }
+  requestAnimationFrame(loop);
+}
+
+// ---------- HUD and panels ----------
+function refreshHud() {
+  const sim = state.sim;
+  $('#clock').textContent = `Day ${sim.day()} · ${sim.clockText()}`;
+  const m = sim.measures();
+  const tone = (v, good) => (good ? (v >= 50 ? 'var(--good)' : 'var(--warn)') : v > 55 ? 'var(--bad)' : 'var(--ink)');
+  $('#meters').innerHTML = [
+    ['Standing', m.standing + '%', tone(m.standing, true), 'How the vote would go if held now'],
+    ['Harmony', m.harmony, 'var(--ink)', 'How villagers feel about each other'],
+    ['Reputation', m.reputation, m.reputation < -15 ? 'var(--bad)' : 'var(--ink)', 'How villagers feel about you. Below -40 they send you away.'],
+    ['Tension', m.tension, tone(m.tension, false), 'Grudges and accusations in the air'],
+    ['Coins', sim.player.coins, 'var(--accent)', 'Your purse'],
+  ].map(([k, v, c, t]) => `<span class="meter" title="${t}">${k} <b style="color:${c}">${v}</b></span>`).join('');
+  const s = sim.metrics.summary();
+  const liveNow = sim.useLive();
+  $('#spend').innerHTML = `<span class="${liveNow ? 'live' : 'sim'}">${liveNow ? 'Live' : sim.settings.provider === 'live' ? 'Simulated (cap)' : 'Demo'}</span> · ${usd(s.cost)} · ${(s.fastShare * 100).toFixed(0)}% fast`;
+  $('#pauseBtn').textContent = sim.paused ? 'Resume' : 'Pause';
+  $('#speedBtn').textContent = `${sim.settings.speed}×`;
+  $('#zoomBtn').textContent = state.zoom === 'fit' ? 'Zoom in' : 'Whole map';
+  const near = sim.nearestVillager(2.5);
+  $('#talkHint').hidden = !near || !$('#talk').hidden || !!sim.gameOver;
+  if (near) $('#talkHint').textContent = `Talk to ${near.first} (E)`;
+  refreshMeeting();
+}
+
+function refreshMeeting() {
+  const sim = state.sim;
+  const mt = sim.meeting;
+  const bar = $('#meetingBar');
+  if (mt.phase !== 'voting' && mt.phase !== 'done') { bar.hidden = true; return; }
+  bar.hidden = false;
+  const tally = {};
+  for (const { choice } of Object.values(mt.votes)) tally[choice] = (tally[choice] || 0) + 1;
+  const opts = errandOptions(sim);
+  const n = Object.keys(mt.votes).length;
+  bar.innerHTML = `<b>${esc(sim.errand.motion)}</b><div class="muted small">${n} of 20 have voted</div>` +
+    opts.map((o) => `<div class="row"><span style="width:64px">${esc(o)}</span><div class="fill" style="width:${(tally[o] || 0) * 9}px"></div><span>${tally[o] || 0}</span></div>`).join('');
+}
+
+function setTab(t) {
+  state.tab = t;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  document.querySelectorAll('.tab').forEach((d) => d.classList.toggle('on', d.id === 'tab-' + t));
+  if (t === 'settings') renderSettings();
+  if (state.sim) refreshPanel(true);
+}
+
+function refreshPanel(force) {
+  const sim = state.sim;
+  const t = state.tab;
+  if (t === 'models') renderModels(sim);
+  else if (t === 'router') renderRouter(sim);
+  else if (t === 'chronicle') renderList('#tab-chronicle', sim.chronicleLog.slice(-80).reverse().map((e) => `<li class="${e.kind}"><span class="at">${e.at}</span>${esc(e.text)}</li>`));
+  else if (t === 'talklog') renderList('#tab-talklog', sim.talkLog.slice(-80).reverse().map((l) => `<li><span class="at">${l.at}</span>${l.lane ? `<span class="lane ${l.lane}"></span> ` : ''}<b>${esc(l.who)}</b>${l.to ? ' → ' + esc(l.to) : ''}: ${esc(l.text)}</li>`));
+  else if (t === 'inspect') renderInspect(sim);
+}
+
+function renderList(sel, items) { $(sel).innerHTML = `<ul class="log">${items.join('') || '<li class="muted">Nothing yet.</li>'}</ul>`; }
+
+function renderModels(sim) {
+  const s = sim.metrics.summary();
+  const saved = s.strongOnlyCost > 0 ? 1 - s.cost / s.strongOnlyCost : 0;
+  const rows = sim.villagers.map((v) => {
+    const lane = v.thinking ? `<span class="lane ${v.thinking} busy"></span>` : v.stats.lastLane ? `<span class="lane ${v.stats.lastLane}"></span>` : '<span class="lane idle"></span>';
+    return `<tr data-id="${v.id}" class="${v === state.selected ? 'sel' : ''}"><td>${lane}</td><td>${esc(v.first)}</td><td>${INTENT_LABEL[v.stats.lastIntent] || '-'}</td><td>${esc(v.stats.lastModel)}</td><td class="num">${v.stats.lastLatency ? ms(v.stats.lastLatency) : '-'}</td><td class="num">${usd(v.stats.cost)}</td></tr>`;
+  }).join('');
+  $('#tab-models').innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
+      <div class="stat"><div class="k">Spend${sim.settings.provider === 'live' ? '' : ' (simulated)'}</div><div class="v">${usd(s.cost)}</div></div>
+      <div class="stat"><div class="k">All on strong would be</div><div class="v">${usd(s.strongOnlyCost)}</div></div>
+      <div class="stat"><div class="k"><span class="lane fast"></span> Fast avg</div><div class="v">${ms(s.fastAvgMs)}</div></div>
+      <div class="stat"><div class="k"><span class="lane strong"></span> Strong avg</div><div class="v">${ms(s.strongAvgMs)}</div></div>
+      <div class="stat"><div class="k">Escalated</div><div class="v">${s.escalated}</div></div>
+    </div>
+    <div class="small muted">${s.fast} fast · ${s.strong} strong · routing saved ${(saved * 100).toFixed(0)}% · effort ${sim.settings.effort} · ${routingLabel(sim.settings.routing)}</div>
+    <div class="bar"><i style="width:${(s.fastShare * 100).toFixed(1)}%"></i></div>
+    <table><thead><tr><th></th><th>Villager</th><th>Doing</th><th>Model</th><th class="num">Took</th><th class="num">Cost</th></tr></thead><tbody>${rows}</tbody></table>`;
+  $('#tab-models').querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => { state.selected = sim.byId[tr.dataset.id]; setTab('inspect'); });
+}
+
+function routingLabel(r) { return { auto: 'Nexus Auto', 'two-lane': 'two lanes', 'fast-only': 'fast only', 'strong-only': 'strong only' }[r] || r; }
+
+function renderRouter(sim) {
+  const items = sim.routerLog.slice(-60).reverse().map((e) => {
+    const verdict = `${e.score.toFixed(2)} ${e.score >= e.threshold ? '≥' : '<'} ${e.threshold.toFixed(2)}`;
+    const after = e.done ? ` · ${esc(String(e.served || '').split('/').pop())} · ${ms(e.latencyMs)} · ${usd(e.cost)}${e.simulated ? '' : ' live'}` : ' · thinking…';
+    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
+  });
+  $('#tab-router').innerHTML = `<p class="small muted">Each thought gets an importance score. At effort ${sim.settings.effort} the bar is ${(0.78 - 0.5 * { low: 0.1, normal: 0.45, high: 0.75, max: 1 }[sim.settings.effort]).toFixed(2)}: below it goes fast, at or above goes strong. Fast replies that reach for a plot action get asked again on the strong lane.</p><ul class="log">${items.join('')}</ul>`;
+}
+
+function renderInspect(sim) {
+  const v = state.selected;
+  if (!v) { $('#tab-inspect').innerHTML = '<p class="muted">Tap a villager to see what they think.</p>'; return; }
+  const ops = Object.entries(v.opinions).filter(([id]) => sim.byId[id]).map(([id, o]) => [sim.byId[id], o]).sort((a, b) => b[1] - a[1]);
+  const fmt = ([o, n]) => `<div class="opinion-row"><span>${esc(o.first)}</span><span style="color:${n >= 0 ? 'var(--good)' : 'var(--bad)'}">${n > 0 ? '+' : ''}${Math.round(n)}</span></div>`;
+  const rumors = [...v.rumors].map((id) => sim.rumors.get(id)).filter(Boolean);
+  const [sus, lvl] = topSuspect(v);
+  const inv = Object.entries(v.inventory).filter(([, n]) => n > 0).map(([g, n]) => `${n} ${g}`).join(', ') || 'nothing';
+  $('#tab-inspect').innerHTML = `
+    <h3 style="margin-top:0">${esc(v.name)}</h3>
+    <dl class="kv"><dt>Role</dt><dd>${esc(v.role)}</dd><dt>Mood</dt><dd>${v.mood > 0.3 ? 'cheerful' : v.mood < -0.3 ? 'sour' : 'steady'}</dd>
+    <dt>Thinks of you</dt><dd>${opinionWord(sim.opinion(v, sim.player))} (${Math.round(sim.opinion(v, sim.player))})</dd>
+    <dt>Leaning</dt><dd>${v.lean > 0.25 ? 'your way' : v.lean > 0.05 ? 'warming to you' : 'undecided'}</dd>
+    <dt>Purse</dt><dd>${v.coins} coins · ${esc(inv)}</dd>
+    ${sim.theft && sus ? `<dt>Suspects</dt><dd>${esc(sim.byId[sus]?.first)} (${lvl.toFixed(2)})</dd>` : ''}
+    <dt>Models</dt><dd>${v.stats.calls} thoughts · ${usd(v.stats.cost)} · last ${esc(v.stats.lastModel)}</dd></dl>
+    ${v.grudges.filter((g) => g.weight > 0.05).length ? `<h3>Grudges</h3>${v.grudges.filter((g) => g.weight > 0.05).map((g) => `<div class="small">${esc(sim.byId[g.to].first)}: ${esc(g.reason)} (${g.weight.toFixed(2)})</div>`).join('')}` : ''}
+    <h3>Likes most</h3>${ops.slice(0, 3).map(fmt).join('')}
+    <h3>Likes least</h3>${ops.slice(-3).reverse().map(fmt).join('')}
+    <h3>Has heard</h3>${rumors.length ? rumors.slice(-6).map((r) => `<div class="small">“${esc(r.claim)}”</div>`).join('') : '<div class="small muted">No news.</div>'}
+    <h3>Remembers</h3>${v.memory.slice(-6).reverse().map((m) => `<div class="small">${esc(m)}</div>`).join('') || '<div class="small muted">Nothing yet.</div>'}`;
+}
+
+function renderSettings() {
+  const st = state.settings;
+  const sim = state.sim;
+  const seg = (key, opts, label, note = '') => `<div class="setting"><span class="label">${label}</span><div class="seg" data-key="${key}">${opts.map(([v, l, dis]) => `<button data-v="${v}" class="${String(st[key]) === String(v) ? 'on' : ''}" ${dis ? 'disabled' : ''}>${l}</button>`).join('')}</div>${note ? `<div class="small muted">${note}</div>` : ''}</div>`;
+  $('#tab-settings').innerHTML =
+    seg('provider', [['demo', 'Demo (simulated)'], ['live', 'Live Fireworks', !state.live]], 'Models', state.live ? 'Live calls go through the Hamlet server, which holds your key.' : 'Live needs the Hamlet server running with FIREWORKS_API_KEY.') +
+    seg('routing', [['auto', 'Nexus Auto'], ['two-lane', 'Two lanes'], ['fast-only', 'Fast only'], ['strong-only', 'Strong only']], 'Routing', 'Nexus Auto sends every call to model “auto” and shows which model served it.') +
+    seg('effort', [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['max', 'Max']], 'Effort', 'Higher effort lowers the bar for the strong lane. Nexus has no documented API field for effort yet, so Hamlet’s own router applies it.') +
+    seg('thinkRate', [['calm', 'Calm'], ['normal', 'Normal'], ['lively', 'Lively']], 'How often villagers think') +
+    seg('speed', [[1, '1×'], [2, '2×'], [4, '4×']], 'Game speed') +
+    seg('budgetPerHourUsd', [[1, '$1/h'], [3, '$3/h'], [10, '$10/h']], 'Budget per hour', 'Above budget, the router raises the bar so fewer thoughts go strong.') +
+    seg('sessionCapUsd', [[0.5, '$0.50'], [1, '$1'], [2, '$2']], 'Session spend cap', 'Live calls stop here; the server enforces its own cap too.') +
+    seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
+    seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
+    seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
+    `<div class="setting"><button id="newGameBtn">New game</button></div>`;
+  $('#tab-settings').querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
+    const key = g.dataset.key;
+    let v = b.dataset.v;
+    if (v === 'true' || v === 'false') v = v === 'true';
+    else if (!isNaN(+v) && key !== 'effort') v = +v;
+    st[key] = v;
+    if (sim) { sim.settings[key] = v; if (key === 'provider') sim.capReached = false; }
+    if (key === 'textSize') document.documentElement.style.setProperty('--fs', `${14 * v}px`);
+    document.body.classList.toggle('reduced', !!st.reducedMotion);
+    renderSettings();
+  }));
+  $('#newGameBtn').onclick = () => { $('#startScreen').hidden = false; };
+}
+
+// ---------- talking ----------
+function openTalk(v) {
+  const sim = state.sim;
+  state.talkWith = v;
+  state.selected = v;
+  $('#talkName').textContent = v.name;
+  $('#talkRole').textContent = v.role;
+  $('#talkFeel').textContent = `Thinks you’re ${opinionWord(sim.opinion(v, sim.player))}`;
+  const acts = [
+    ['chat', 'Chat'], ['ask_news', 'Ask for news'], ['spread', 'Tell them…'], ['plead', `Ask for support`],
+    ['gift', 'Give 3 coins'], ...(v.makes ? [['buy', `Buy ${v.makes}`]] : []), ['say', 'Say…'],
+  ];
+  $('#talkActions').innerHTML = acts.map(([a, l]) => `<button data-act="${a}">${esc(l)}</button>`).join('');
+  $('#talkActions').querySelectorAll('button').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
+  $('#talkSub').hidden = true;
+  $('#talk').hidden = false;
+}
+function closeTalk() { state.talkWith = null; $('#talk').hidden = true; }
+
+function talkAct(act) {
+  const sim = state.sim;
+  const v = state.talkWith;
+  if (!v) return;
+  const sub = $('#talkSub');
+  if (act === 'spread') {
+    const known = [...sim.player.rumors].map((id) => sim.rumors.get(id)).filter((r) => r && r.source !== 'player');
+    const people = sim.villagers.filter((o) => o !== v && !o.visitor);
+    sub.innerHTML = (known.length ? known.slice(-5).map((r) => `<button class="claim" data-r="${r.id}">Pass on: “${esc(r.claim)}”</button>`).join('') : '<span class="muted small">You haven’t heard any news yet. Ask around.</span>') +
+      `<div style="width:100%;display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><span class="small muted">Or make something up about</span><select id="spreadWho">${people.map((o) => `<option value="${o.id}">${esc(o.first)}</option>`).join('')}</select>
+      <button data-tone="praise">Praise</button><button data-tone="smear">Smear</button>${sim.theft ? '<button data-tone="blame">Blame for the chapel box</button>' : ''}</div>`;
+    sub.hidden = false;
+    sub.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => doAct('spread', { rumorId: b.dataset.r }));
+    sub.querySelectorAll('[data-tone]').forEach((b) => b.onclick = () => doAct('spread', { aboutId: $('#spreadWho').value, tone: b.dataset.tone }));
+    return;
+  }
+  if (act === 'say') {
+    sub.innerHTML = `<input id="sayText" maxlength="120" placeholder="Say something to ${esc(v.first)}…" autocomplete="off"><button id="sayBtn" class="primary">Say</button>`;
+    sub.hidden = false;
+    const go = () => { const t = $('#sayText').value.trim(); if (t) doAct('say', { text: t }); };
+    $('#sayBtn').onclick = go;
+    $('#sayText').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') go(); };
+    $('#sayText').focus();
+    return;
+  }
+  doAct(act, {});
+}
+
+function doAct(act, payload) {
+  const sim = state.sim;
+  const v = state.talkWith;
+  const r = sim.playerAction(act, { villagerId: v.id, ...payload });
+  if (!r.ok) toast(r.why, 'warn');
+  $('#talkSub').hidden = true;
+}
+
+function showOffer(o) {
+  document.querySelectorAll('.toast.offer').forEach((t) => t.remove());
+  if (!o) return;
+  const sim = state.sim;
+  const v = sim.byId[o.from];
+  const el = toast(`${v.first} offers ${o.qty} ${o.good} for ${o.price} coins${o.price > o.fair * 1.3 ? ' (steep)' : ''}.`, 'offer', 20000);
+  el.innerHTML += `<div class="row"><button class="primary">Buy</button><button>No thanks</button></div>`;
+  const [buy, no] = el.querySelectorAll('button');
+  buy.onclick = () => { const r = sim.acceptOffer(); if (!r.ok && r.why) toast(r.why, 'warn'); el.remove(); };
+  no.onclick = () => { sim.declineOffer(); el.remove(); };
+}
+
+function toast(text, kind = '', ttl = 6000) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = text;
+  $('#toasts').prepend(el);
+  while ($('#toasts').children.length > 4) $('#toasts').lastChild.remove();
+  setTimeout(() => el.remove(), ttl);
+  return el;
+}
+
+function showEnd(g) {
+  const sim = state.sim;
+  const s = g.summary;
+  $('#endTitle').textContent = g.win ? `${sim.errand.title}: you did it` : `${sim.errand.title}: not this time`;
+  $('#endReason').textContent = g.reason;
+  $('#endStats').innerHTML = `<div class="stats">
+    <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
+    <div class="stat"><div class="k">Fast lane</div><div class="v">${(s.fastShare * 100).toFixed(0)}%</div></div>
+    <div class="stat"><div class="k">Escalated</div><div class="v">${s.escalated}</div></div>
+    <div class="stat"><div class="k">Spend</div><div class="v">${usd(s.cost)}</div></div>
+    <div class="stat"><div class="k">All strong</div><div class="v">${usd(s.strongOnlyCost)}</div></div>
+    <div class="stat"><div class="k">Fast / strong avg</div><div class="v">${ms(s.fastAvgMs)} / ${ms(s.strongAvgMs)}</div></div></div>
+    <p class="small muted">${sim.settings.provider === 'live' ? `${s.live} live calls, ${s.simulated} simulated.` : 'Demo mode: models and costs were simulated.'}</p>`;
+  $('#endScreen').hidden = false;
+}
+
+// ---------- input ----------
+function wireInput() {
+  const keyMap = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+  addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    const sim = state.sim;
+    if (!sim) return;
+    if (keyMap[e.code]) { state.keys.add(keyMap[e.code]); e.preventDefault(); }
+    if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
+    if (e.code === 'Escape') closeTalk();
+    if (e.code === 'KeyP') sim.paused = !sim.paused;
+  });
+  addEventListener('keyup', (e) => { if (keyMap[e.code]) state.keys.delete(keyMap[e.code]); });
+  addEventListener('blur', () => state.keys.clear());
+  canvas.addEventListener('pointerdown', (e) => {
+    const sim = state.sim;
+    if (!sim) return;
+    const cam = camera();
+    const r = canvas.getBoundingClientRect();
+    const wx = ((e.clientX - r.left - cam.ox) / cam.scale - 8) / TILE;
+    const wy = ((e.clientY - r.top - cam.oy) / cam.scale - 8) / TILE;
+    let hit = null, hd = 1.1;
+    for (const v of sim.villagers) { const d = Math.hypot(v.x - wx, v.y - wy + 0.3); if (d < hd) { hd = d; hit = v; } }
+    if (hit) {
+      state.selected = hit;
+      if (sim.distTo(hit, sim.player) <= 3) openTalk(hit);
+      else { sim.walkPlayerTo(Math.round(hit.x), Math.round(hit.y) + 1) || sim.walkPlayerTo(Math.round(hit.x), Math.round(hit.y)); if (state.tab !== 'settings') setTab('inspect'); }
+      return;
+    }
+    sim.walkPlayerTo(Math.round(wx), Math.round(wy));
+  });
+  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); });
+  $('#pauseBtn').onclick = () => { if (state.sim) state.sim.paused = !state.sim.paused; };
+  $('#speedBtn').onclick = () => { const s = state.sim; if (!s) return; s.settings.speed = s.settings.speed >= 4 ? 1 : s.settings.speed * 2; };
+  $('#zoomBtn').onclick = () => { state.zoom = state.zoom === 'fit' ? 'follow' : 'fit'; };
+  $('#talkClose').onclick = closeTalk;
+  $('#talkHint').onclick = () => { const v = state.sim?.nearestVillager(2.5); if (v) openTalk(v); };
+}
+
+globalThis.__hamlet = state; // handy in the browser console
+boot();

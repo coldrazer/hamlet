@@ -1,0 +1,590 @@
+// The village simulation. No DOM here: the browser and the headless tests
+// both drive it with step(dt).
+import { makeRng } from './rng.js';
+import { buildWorld, findPath, nearbyFree } from './world.js';
+import { CAST, PEDDLER, BONDS, GRUDGES, makeVillager, scheduledPlace } from './villagers.js';
+import { route } from './router.js';
+import { chooseIntent, buildRequest, parseReply, needsEscalation, sanitizeAction, applyReply, topicOf, sentimentOf, EFFORT_HINT } from './mind.js';
+import { ERRANDS, errandOptions, demoVote, standing, normalizeVote } from './errands.js';
+import { DemoProvider } from './providers.js';
+import { Metrics } from './metrics.js';
+import { DEFAULT_CONFIG, DEFAULT_SETTINGS, DEMO_SEED } from './config.js';
+import { GOODS } from './villagers.js';
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+export const DAY_REAL_SEC = 360; // six real minutes per in-game day
+export const DAY_START = 6 * 60;
+export const DAY_END = 22 * 60;
+export const GM_PER_SEC = (DAY_END - DAY_START) / DAY_REAL_SEC;
+const THINK = { calm: [6, 10], normal: [3, 6], lively: [2, 4] };
+const ASLEEP = [15, 20];
+const WALK = 2.6; // tiles per second
+const PLAYER_SPEED = 4;
+
+export class Sim {
+  constructor(opts = {}) {
+    this.seed = opts.seed ?? DEMO_SEED;
+    this.rng = makeRng(this.seed);
+    this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings || {}) };
+    this.config = { ...DEFAULT_CONFIG, ...(opts.config || {}) };
+    this.demo = new DemoProvider(this.seed);
+    this.provider = opts.provider || null; // live provider, if any
+    this.metrics = new Metrics();
+    this.world = buildWorld(this.seed);
+    this.errand = ERRANDS[opts.errand || 'peacemaker'];
+    this.listeners = {};
+    this.clock = 0;
+    this.time = 11 * 60 + 15; // Day 1, 11:15
+    this.paused = false;
+    this.pending = [];
+    this.inFlight = 0;
+    this.bubbles = [];
+    this.chronicleLog = [];
+    this.talkLog = [];
+    this.routerLog = [];
+    this.rumors = new Map();
+    this.rumorSeq = 0;
+    this.routeSeq = 0;
+    this.tension = 30;
+    this.trades = 0;
+    this.lastPlotAt = 0; // first plot turn no sooner than 45 s in
+    this.beats = {};
+    this.theft = false;
+    this.capReached = false;
+    this.playerOffer = null;
+    this.meeting = { phase: 'none', order: [], next: 0, nextAt: 0, votes: {}, asked: new Set() };
+    this.gameOver = null;
+
+    this.villagers = CAST.map((d) => makeVillager(d, this.rng));
+    this.byId = Object.fromEntries(this.villagers.map((v) => [v.id, v]));
+    this.player = { id: 'player', name: 'the stranger', first: 'Stranger', role: 'traveller', x: 18, y: 16, path: [], input: { x: 0, y: 0 }, coins: 20, inventory: {}, rumors: new Set(), isPlayer: true, stats: { lastLane: null, lastModel: '' } };
+
+    for (const a of this.villagers) {
+      for (const b of this.villagers) if (a !== b) a.opinions[b.id] = Math.round(this.rng.range(-5, 15));
+      a.opinions.player = Math.round(a.traits.kindness * 12 - a.traits.suspicion * 12);
+    }
+    for (const [a, b, n] of BONDS) { this.byId[a].opinions[b] = n; this.byId[b].opinions[a] = n; }
+    for (const g of GRUDGES) {
+      this.byId[g.from].grudges.push({ to: g.to, reason: g.reason, weight: g.weight });
+      this.byId[g.from].opinions[g.to] = -Math.round(20 + 40 * g.weight);
+    }
+    // The chapel box culprit is fixed on the demo seed so a demo replays.
+    const suspects = ['rook', 'elric', 'liesel', 'nils', 'juniper'];
+    this.culprit = this.seed === DEMO_SEED ? 'juniper' : this.rng.pick(suspects);
+    this.witness = this.rng.pick(['juniper', 'pip', 'ines', 'hugo', 'maud'].filter((id) => id !== this.culprit));
+
+    // Gossip already going round when the player arrives.
+    this.seedRumor('mabel', 'Mabel short-weighted Tobin’s flour', 'tobin', ['tobin', 'pip', 'odile'], true);
+    this.seedRumor('liesel', 'Liesel undercut Sela’s cloth at market', 'sela', ['sela', 'agnes'], true);
+    this.seedRumor('rook', 'Rook stole apples from Dame Hester’s tree', 'hester', ['hester', 'corwin'], true);
+
+    const hour = this.hour();
+    for (const v of this.villagers) {
+      const key = scheduledPlace(v, hour);
+      const p = this.spot(key);
+      v.x = p.x; v.y = p.y; v.goalKey = key;
+      v.nextThink = this.rng.range(0.5, 5);
+    }
+    this.chronicle(`You arrive in Hamlet on the noon road. Your errand: ${this.errand.title}. ${this.errand.blurb}`, 'beat');
+  }
+
+  // ---------- events ----------
+  on(evt, fn) { (this.listeners[evt] ||= []).push(fn); return () => { this.listeners[evt] = this.listeners[evt].filter((f) => f !== fn); }; }
+  emit(evt, data) { for (const fn of this.listeners[evt] || []) fn(data); }
+
+  // ---------- time ----------
+  day() { return Math.floor(this.time / 1440) + 1; }
+  minuteOfDay() { return this.time % 1440; }
+  hour() { return this.minuteOfDay() / 60; }
+  clockText(t = this.minuteOfDay()) { const m = Math.floor(t); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
+  stamp() { return `D${this.day()} ${this.clockText()}`; }
+
+  // ---------- places and people ----------
+  spot(key) {
+    const p = this.world.places[key] || this.world.places.plaza;
+    return nearbyFree(this.world, p.x, p.y, this.rng, key === 'meeting' ? 3 : 1);
+  }
+  placeName(key) { return (this.world.places[key] || {}).name || key || 'the road'; }
+  whereIs(v) {
+    let best = null;
+    let bd = 3.5;
+    for (const [k, p] of Object.entries(this.world.places)) {
+      const d = Math.hypot(p.x - v.x, p.y - v.y);
+      if (d < bd) { bd = d; best = k; }
+    }
+    return best || 'road';
+  }
+  distTo(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  nearby(v, r) { return this.villagers.filter((o) => o !== v && Math.hypot(o.x - v.x, o.y - v.y) <= r); }
+  resolve(name) {
+    if (!name) return null;
+    const n = String(name).toLowerCase().replace(/^(father|dame)\s+/, '').trim();
+    if (!n) return null;
+    if (/^(you|stranger|player|traveller|traveler|the stranger)$/.test(n)) return this.player;
+    return this.villagers.find((v) => v.first.toLowerCase() === n || v.name.toLowerCase() === n || v.id === n || n.startsWith(v.first.toLowerCase() + ' ')) || null;
+  }
+  opinion(a, b) { return a.isPlayer ? 0 : a.opinions[b.id] ?? 0; }
+  adjustOpinion(a, b, d) {
+    if (!a || !b || a.isPlayer || a === b) return;
+    a.opinions[b.id] = clamp((a.opinions[b.id] ?? 0) + d, -100, 100);
+  }
+  addTension(d) { this.tension = clamp(this.tension + d, 0, 100); }
+  canPlot(v) { return this.clock - this.lastPlotAt >= 45 && this.clock - v.lastPlotAt >= 60; }
+  markPlot(v) { this.lastPlotAt = this.clock; v.lastPlotAt = this.clock; }
+  sendTo(v, key, seconds) { v.override = { key, until: this.clock + seconds }; }
+
+  // ---------- talk, memory, rumors ----------
+  addMemory(v, text) {
+    if (v.isPlayer) return;
+    v.memory.push(`${this.clockText()} ${text}`);
+    if (v.memory.length > 12) v.memory.shift();
+  }
+  say(v, text, target) {
+    const b = { who: v.id, text, at: this.clock, until: this.clock + 3 + text.length / 22, lane: v.stats.lastLane };
+    this.bubbles.push(b);
+    while (this.bubbles.length > 4) this.bubbles.shift();
+    const line = { at: this.stamp(), who: v.first, to: target ? target.first : '', text, lane: v.stats.lastLane, model: v.stats.lastModel };
+    this.talkLog.push(line);
+    if (this.talkLog.length > 120) this.talkLog.shift();
+    for (const o of this.nearby(v, 3)) this.addMemory(o, `${v.first} said: “${text}”`);
+    this.emit('say', { ...line, nearPlayer: this.distTo(v, this.player) < 5 });
+  }
+  chronicle(text, kind = 'event') {
+    const e = { at: this.stamp(), text, kind };
+    this.chronicleLog.push(e);
+    if (this.chronicleLog.length > 200) this.chronicleLog.shift();
+    this.emit('chronicle', e);
+  }
+  seedRumor(about, claim, source, knowers, truth) {
+    const r = this.newRumor(about, claim, source, null, truth);
+    for (const id of knowers) { this.byId[id].rumors.add(r.id); r.heard++; }
+    return r;
+  }
+  newRumor(about, claim, source, topic, truth) {
+    const t = topic || topicOf(claim);
+    const r = { id: 'r' + ++this.rumorSeq, about, claim, topic: t, sentiment: sentimentOf(claim) || (t === 'theft' ? -1 : 0), source, truth: truth ?? (t === 'theft' && about === this.culprit), heard: 0 };
+    this.rumors.set(r.id, r);
+    return r;
+  }
+  findOrMakeRumor(about, claim, source, topic) {
+    const t = topic || topicOf(claim);
+    for (const r of this.rumors.values()) if (r.about === about && r.topic === t && about) return r;
+    return this.newRumor(about, claim, source, t);
+  }
+  learnRumor(l, r, teller, weight = 1) {
+    if (!l || !r) return;
+    if (l.isPlayer) {
+      if (!this.player.rumors.has(r.id)) { this.player.rumors.add(r.id); this.emit('playerLearned', r); }
+      return;
+    }
+    if (l.rumors.has(r.id)) return;
+    l.rumors.add(r.id);
+    r.heard++;
+    const trust = teller ? this.opinion(l, teller) : 0;
+    const cred = clamp(0.35 + trust / 150 + l.traits.gossip * 0.15, 0.05, 1) * weight;
+    if (r.about && r.about !== l.id && this.byId[r.about]) {
+      this.adjustOpinion(l, this.byId[r.about], r.sentiment * 7 * cred);
+      if (r.topic === 'theft') l.suspects[r.about] = (l.suspects[r.about] || 0) + cred * (r.truth ? 0.5 : 0.35);
+    }
+    this.addMemory(l, `heard from ${teller ? teller.first : 'someone'}: ${r.claim}`);
+    if (r.heard === 6 || r.heard === 12) this.chronicle(`Word is spreading: “${r.claim}” (${r.heard} have heard it).`, 'rumor');
+  }
+
+  // ---------- measures ----------
+  reputation() {
+    const vs = this.villagers.filter((v) => !v.visitor);
+    return Math.round(vs.reduce((s, v) => s + this.opinion(v, this.player), 0) / vs.length);
+  }
+  harmony() {
+    let s = 0, n = 0;
+    for (const a of this.villagers) for (const b of this.villagers) if (a !== b) { s += this.opinion(a, b); n++; }
+    return Math.round(clamp(50 + (s / n) / 2, 0, 100));
+  }
+  standing() { return standing(this); }
+  measures() { return { standing: this.standing(), harmony: this.harmony(), reputation: this.reputation(), tension: Math.round(this.tension) }; }
+
+  // ---------- main loop ----------
+  step(dt) {
+    if (this.paused || this.gameOver) return;
+    const sdt = dt * (this.settings.speed || 1);
+    this.clock += sdt;
+    this.time += sdt * GM_PER_SEC;
+    if (this.minuteOfDay() >= DAY_END) this.nightfall();
+    this.runBeats();
+    this.movePlayer(sdt);
+    for (const v of this.villagers) this.moveVillager(v, sdt);
+    this.flushPending();
+    this.runMeeting();
+    if (this.meeting.phase !== 'voting') {
+      for (const v of this.villagers) {
+        if (v.busy || this.clock < v.nextThink) continue;
+        if (this.inFlight >= 12) { v.nextThink = this.clock + 0.5; continue; }
+        this.think(v);
+      }
+    }
+    this.bubbles = this.bubbles.filter((b) => b.until > this.clock);
+    if (this.playerOffer && this.clock > this.playerOffer.expires) { this.playerOffer = null; this.emit('offer', null); }
+    this.tension += ((this.grudgeHeat() - this.tension) * 0.002) * sdt;
+    if (this.reputation() < -40) this.end(false, 'The village has had enough of you. Corwin walks you to the bridge and tells you not to come back.');
+  }
+  grudgeHeat() { return clamp(this.villagers.reduce((s, v) => s + v.grudges.reduce((x, g) => x + g.weight, 0), 0) * 14, 0, 100); }
+
+  nightfall() {
+    const d = this.day();
+    this.time = d * 1440 + DAY_START;
+    this.chronicle(`Night falls on Day ${d}. Day ${d + 1} begins.`, 'beat');
+    this.tension *= 0.85;
+    for (const v of this.villagers) {
+      const p = this.spot(v.home);
+      v.x = p.x; v.y = p.y; v.path = []; v.goalKey = v.home; v.override = null;
+      v.mood = v.mood * 0.5 + 0.05;
+    }
+    this.emit('day', this.day());
+  }
+
+  runBeats() {
+    const d = this.day();
+    const m = this.minuteOfDay();
+    const once = (key, cond, fn) => { if (!this.beats[key] && cond) { this.beats[key] = true; fn(); } };
+    once('feudGather', d === 1 && m >= 11 * 60 + 50, () => { this.sendTo(this.byId.garrick, 'plaza', 120); this.sendTo(this.byId.mabel, 'stalls', 120); });
+    once('feud', d === 1 && m >= 12 * 60 + 10, () => {
+      const g = this.byId.garrick;
+      this.think(g, { intent: 'plot', kind: 'beat', target: 'mabel', about: 'mabel', stakes: 0.15, forced: true,
+        beatText: 'It is noon in the plaza and half the village is listening. Tell them Mabel never paid for your millstone irons. Accuse her, or hold back.' },
+      { ctx: { beatReply: { say: 'Mabel Crouch never paid for my millstone irons! Twelve coins, two winters gone.', action: 'accuse', target: 'Mabel', about: 'Mabel', claim: 'Mabel never paid Garrick for the millstone irons' } } });
+    });
+    once('theft', d === 2 && m >= 6 * 60 + 30, () => {
+      this.theft = true;
+      const c = this.byId[this.culprit];
+      this.chronicle('Dawn, Day 2: the chapel collection box is found empty.', 'beat');
+      const w = this.byId[this.witness];
+      const truth = this.newRumor(c.id, `${c.first} was by the chapel box at dawn`, w.id, 'theft', true);
+      truth.quiet = true; // the witness only tells if asked
+      this.learnRumor(w, truth, null, 1.4);
+      const corwin = this.byId.corwin;
+      // The watchman's hunch points at the wrong person and spreads loudly.
+      const scape = this.culprit === 'elric' ? 'rook' : 'elric';
+      const hunch = scape === 'elric' ? 'Elric the newcomer was up late near the chapel' : 'Rook was skulking round the chapel after dark';
+      const blame = this.newRumor(scape, hunch, 'corwin', 'theft', false);
+      this.learnRumor(corwin, blame, null, 1.2);
+      this.learnRumor(c, blame, null);
+      this.byId.hester.suspects.rook = (this.byId.hester.suspects.rook || 0) + 0.3;
+    });
+    once('sermon', d === 2 && m >= 8 * 60, () => {
+      const a = this.byId.aldous;
+      const box = this.newRumor(null, 'The chapel collection box was emptied', 'aldous', 'theft', true);
+      for (const v of this.villagers) this.learnRumor(v, box, a, 0.5);
+      this.think(a, { intent: 'plot', kind: 'beat', forced: true, stakes: 0.1, beatText: 'Tell the village the chapel collection box was emptied in the night, and ask the thief to come forward.' },
+        { ctx: { beatReply: { say: 'The poor box is empty. Whoever took it, come to me. God forgives. The village may not.', action: 'none' } } });
+    });
+    once('peddler', d === 2 && m >= 18 * 60, () => {
+      const p = makeVillager(PEDDLER, this.rng);
+      p.x = 46; p.y = 15; p.nextThink = this.clock + 2;
+      for (const v of this.villagers) { p.opinions[v.id] = 5; v.opinions.tamsin = 0; }
+      p.opinions.player = 10;
+      this.villagers.push(p);
+      this.byId.tamsin = p;
+      const r1 = this.newRumor('liesel', 'Liesel buys cloth cheap in Fordham and sells it dear here', 'tamsin', 'grievance', true);
+      const r2 = this.newRumor('wren', 'Wren kept three families fed through the flood year, people say she’s honest', 'tamsin', 'praise', true);
+      const c = this.byId[this.culprit];
+      const r3 = this.newRumor(c.id, `Someone paid me in chapel pennies this morning, and it was ${c.first}`, 'tamsin', 'theft', true);
+      for (const r of [r1, r2, r3]) { r.quiet = true; p.rumors.add(r.id); r.heard++; } // she tells strangers, not locals
+      this.chronicle('Evening, Day 2: Tamsin Vale, a travelling peddler, crosses the bridge with a cart full of candles and news.', 'beat');
+    });
+    once('gather', d === 3 && m >= 18 * 60 + 30, () => {
+      this.meeting.phase = 'gathering';
+      for (const v of this.villagers) if (!v.visitor) this.sendTo(v, 'meeting', 3600);
+      this.chronicle('The chapel bell rings for the village meeting.', 'beat');
+    });
+    once('vote', d === 3 && m >= 19 * 60, () => {
+      this.meeting.phase = 'voting';
+      this.meeting.order = this.rng.shuffle(this.villagers.filter((v) => !v.visitor).map((v) => v.id));
+      this.meeting.nextAt = this.clock + 1;
+      this.meeting.started = this.clock;
+      this.chronicle(`The meeting opens. Dame Hester puts the question: ${this.errand.motion}`, 'beat');
+      this.emit('meeting', this.meeting);
+    });
+  }
+
+  runMeeting() {
+    const mt = this.meeting;
+    if (mt.phase !== 'voting') return;
+    while (mt.next < mt.order.length && this.clock >= mt.nextAt) {
+      const v = this.byId[mt.order[mt.next++]];
+      mt.nextAt = this.clock + 1.2;
+      mt.asked.add(v.id);
+      const options = errandOptions(this);
+      const choice = demoVote(this, v, this.rng);
+      v.busy = false;
+      this.think(v, { intent: 'vote', forced: true, stakes: 0.15 }, { ctx: { motion: this.errand.motion, options, demoVote: choice } });
+    }
+    const done = Object.keys(mt.votes).length;
+    if (done >= mt.order.length || (mt.next >= mt.order.length && this.clock - mt.nextAt > 30)) this.concludeMeeting();
+  }
+
+  recordVote(v, reply) {
+    const choice = normalizeVote(this, reply.claim || reply.say) || demoVote(this, v, null);
+    this.meeting.votes[v.id] = { choice, say: reply.say };
+    this.emit('vote', { who: v.first, choice, say: reply.say });
+  }
+
+  concludeMeeting() {
+    const tally = {};
+    for (const { choice } of Object.values(this.meeting.votes)) tally[choice] = (tally[choice] || 0) + 1;
+    this.meeting.phase = 'done';
+    this.meeting.tally = tally;
+    const win = this.errand.win(tally, this);
+    const parts = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+    let reason = `The village voted: ${parts}.`;
+    if (this.errand.id === 'watch') reason += ` The box was emptied by ${this.byId[this.culprit].first}.`;
+    this.end(win, reason);
+  }
+
+  end(win, reason) {
+    if (this.gameOver) return;
+    this.gameOver = { win, reason, tally: this.meeting.tally || null, measures: this.measures(), summary: this.metrics.summary(), day: this.day(), time: this.clockText() };
+    this.chronicle((win ? 'You succeeded. ' : 'You failed. ') + reason, 'end');
+    this.emit('gameover', this.gameOver);
+  }
+
+  // ---------- movement ----------
+  movePlayer(sdt) {
+    const p = this.player;
+    const { x: ix, y: iy } = p.input;
+    if (ix || iy) {
+      p.path = [];
+      const len = Math.hypot(ix, iy) || 1;
+      const nx = p.x + (ix / len) * PLAYER_SPEED * sdt;
+      const ny = p.y + (iy / len) * PLAYER_SPEED * sdt;
+      if (this.world.walkable(Math.round(nx), Math.round(p.y))) p.x = nx;
+      if (this.world.walkable(Math.round(p.x), Math.round(ny))) p.y = ny;
+      return;
+    }
+    this.followPath(p, PLAYER_SPEED * sdt);
+  }
+  walkPlayerTo(x, y) {
+    if (!this.world.walkable(x, y)) return false;
+    const path = findPath(this.world, this.player, { x, y });
+    if (path) this.player.path = path;
+    return !!path;
+  }
+  followPath(e, dist) {
+    while (dist > 0 && e.path && e.path.length) {
+      const n = e.path[0];
+      const dx = n.x - e.x, dy = n.y - e.y;
+      const d = Math.hypot(dx, dy);
+      if (d <= dist) { e.x = n.x; e.y = n.y; e.path.shift(); dist -= d; }
+      else { e.x += (dx / d) * dist; e.y += (dy / d) * dist; dist = 0; }
+    }
+  }
+  moveVillager(v, sdt) {
+    if (this.clock < v.pauseUntil) return;
+    const hour = this.hour();
+    v.asleep = (hour < 6.5 || hour >= 21.5) && this.whereIs(v) === v.home;
+    let key = v.override && v.override.until > this.clock ? v.override.key : scheduledPlace(v, hour);
+    if (this.meeting.phase === 'gathering' || this.meeting.phase === 'voting') key = v.visitor ? 'stalls' : 'meeting';
+    if (key !== v.goalKey) {
+      v.goalKey = key;
+      const p = this.spot(key);
+      v.path = findPath(this.world, v, p) || [];
+    }
+    this.followPath(v, WALK * sdt);
+  }
+
+  // ---------- thinking ----------
+  think(v, plan, extra = {}) {
+    plan = plan || chooseIntent(this, v);
+    if ((plan.intent === 'confront' || plan.intent === 'plot') && !plan.forced && !this.canPlot(v)) plan = { intent: 'small_talk', target: plan.target };
+    const req = buildRequest(this, v, plan, extra);
+    this.dispatch(v, req);
+  }
+
+  dispatch(v, req) {
+    const spend = { perHourUsd: this.metrics.perHour(this.clock), budgetPerHourUsd: this.settings.budgetPerHourUsd };
+    const r = route(req, this.settings, spend, this.config);
+    if (r.lane === 'strong') req.messages[1].content = req.messages[1].content.replace(EFFORT_HINT.fast, EFFORT_HINT.strong);
+    v.busy = true;
+    v.thinking = r.lane;
+    v.thinkStarted = this.clock;
+    const entry = { id: ++this.routeSeq, at: this.stamp(), villager: v.id, name: v.first, intent: req.intent, lane: r.lane, score: r.score, threshold: r.threshold, bump: r.bump, parts: r.parts, reason: r.reason, model: r.model, escalated: req.escalated };
+    this.routerLog.push(entry);
+    if (this.routerLog.length > 300) this.routerLog.shift();
+    this.emit('route', entry);
+    if (this.useLive()) {
+      this.inFlight++;
+      this.provider.complete(req, r)
+        .then((res) => { this.inFlight--; this.finish(v, req, r, res, entry); })
+        .catch((err) => {
+          this.inFlight--;
+          this.metrics.total.failed++;
+          if (err && (err.code === 'cap' || err.code === 429)) {
+            if (!this.capReached) this.emit('notice', 'Spend cap reached. The village keeps going on simulated models.');
+            this.capReached = true;
+          } else this.emit('notice', `A live call failed (${err && err.message}). Using a simulated reply.`);
+          const res = this.demo.completeSync(req, r);
+          res.fallback = true;
+          this.finish(v, req, r, res, entry);
+        });
+    } else {
+      const res = this.demo.completeSync(req, r);
+      this.pending.push({ due: this.clock + res.latencyMs / 1000, v, req, r, res, entry });
+    }
+  }
+
+  useLive() {
+    return this.settings.provider === 'live' && !!this.provider && !this.capReached && this.metrics.liveSpend() < this.settings.sessionCapUsd;
+  }
+
+  flushPending() {
+    if (!this.pending.length) return;
+    const due = this.pending.filter((p) => p.due <= this.clock);
+    if (!due.length) return;
+    this.pending = this.pending.filter((p) => p.due > this.clock);
+    for (const p of due) this.finish(p.v, p.req, p.r, p.res, p.entry);
+  }
+
+  finish(v, req, r, res, entry) {
+    const rec = this.metrics.record({ at: this.clock, villager: v.id, intent: req.intent, lane: r.lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated, escalated: req.escalated, score: r.score, threshold: r.threshold });
+    Object.assign(entry, { served: res.servedModel, latencyMs: res.latencyMs, cost: rec.cost, done: true, simulated: res.simulated, fallback: !!res.fallback });
+    v.stats.calls++;
+    v.stats.cost += rec.cost;
+    v.stats.tokens += (res.usage.prompt_tokens || 0) + (res.usage.completion_tokens || 0);
+    v.stats.lastModel = String(res.servedModel || '').split('/').pop();
+    v.stats.lastLatency = res.latencyMs;
+    v.stats.lastLane = r.lane;
+    v.stats.lastIntent = req.intent;
+    this.emit('thought', entry);
+    if (this.gameOver) { v.busy = false; return; }
+
+    let reply = parseReply(res.text);
+    if (!reply) { entry.parseFailed = true; reply = parseReply(JSON.stringify(this.demo.compose(req, r))); }
+    if (needsEscalation(req, reply, r.lane)) {
+      entry.escalatedTo = 'strong';
+      v.busy = false;
+      this.think(v, { intent: 'plot', kind: 'escalated', target: req.target, about: req.about, escalated: true, forced: true }, { ctx: { proposed: reply.action } });
+      return;
+    }
+    sanitizeAction(req, reply);
+    if (req.intent === 'vote') this.recordVote(v, reply);
+    else {
+      const out = applyReply(this, v, req, reply);
+      entry.action = out.action;
+    }
+    if (req.act) this.afterPlayerAct(v, req, reply);
+    v.busy = false;
+    v.thinking = null;
+    v.lastIntent = req.intent;
+    const [lo, hi] = v.asleep ? ASLEEP : THINK[this.settings.thinkRate] || THINK.normal;
+    v.nextThink = this.clock + this.rng.range(lo, hi) * (req.intent === 'muse' ? 1.8 : 1);
+    if (v.queued) { const q = v.queued; v.queued = null; this.think(v, q.plan, q.extra); }
+  }
+
+  // ---------- the player ----------
+  nearestVillager(maxDist = 2.5) {
+    let best = null, bd = maxDist;
+    for (const v of this.villagers) { const d = this.distTo(v, this.player); if (d <= bd) { bd = d; best = v; } }
+    return best;
+  }
+
+  playerAction(act, payload = {}) {
+    const v = this.byId[payload.villagerId];
+    if (!v || this.gameOver || this.meeting.phase === 'voting') return { ok: false, why: 'not now' };
+    if (this.distTo(v, this.player) > 3) return { ok: false, why: `${v.first} is too far away` };
+    const plan = { intent: 'react_player', act, target: 'player', playerText: payload.text || '', stakes: act === 'plead' ? 0.15 : 0, forced: true };
+    const extra = { ctx: {} };
+    if (act === 'gift') {
+      if (this.player.coins < 3) return { ok: false, why: 'You have fewer than 3 coins' };
+      this.player.coins -= 3; v.coins += 3; this.adjustOpinion(v, this.player, 6);
+    }
+    if (act === 'buy') {
+      plan.good = payload.good || v.makes;
+      if (!plan.good || (v.inventory[plan.good] || 0) < 1) return { ok: false, why: `${v.first} has nothing to sell` };
+    }
+    if (act === 'spread') {
+      let rumor;
+      if (payload.rumorId) rumor = this.rumors.get(payload.rumorId);
+      else {
+        const about = this.byId[payload.aboutId];
+        if (!about) return { ok: false, why: 'Pick someone to talk about' };
+        const claim = payload.tone === 'praise' ? `${about.first} is honest and kind, says the stranger` : payload.tone === 'blame' ? `${about.first} emptied the chapel box, says the stranger` : `${about.first} cheats people, says the stranger`;
+        rumor = this.newRumor(about.id, claim, 'player', payload.tone === 'blame' ? 'theft' : null);
+        this.player.rumors.add(rumor.id);
+      }
+      if (!rumor) return { ok: false, why: 'No such news' };
+      plan.playerText = rumor.claim;
+      extra.ctx.spreadRumor = rumor.id;
+    }
+    if (act === 'plead') v.pleaded = (v.pleaded || 0) + 1;
+    v.pauseUntil = this.clock + 4;
+    v.path = [];
+    v.goalKey = null;
+    this.say(this.player, playerLine(act, plan, v, this), v);
+    if (v.busy) v.queued = { plan, extra };
+    else this.think(v, plan, extra);
+    return { ok: true };
+  }
+
+  afterPlayerAct(v, req, reply) {
+    const yes = reply.action === 'warm' || reply.action === 'ally';
+    const no = reply.action === 'cool' || reply.action === 'refuse' || reply.action === 'insult';
+    if (req.act === 'chat' && !no) this.adjustOpinion(v, this.player, 2);
+    if (req.act === 'spread') {
+      const rumor = this.rumors.get(req.ctx.spreadRumor);
+      if (rumor) this.learnRumor(v, rumor, this.player, yes ? 1.2 : no ? 0.3 : 0.7);
+      if (rumor && rumor.topic === 'theft' && rumor.about && !no) v.playerNamed = rumor.about;
+      if (no && rumor && rumor.about && this.opinion(v, this.byId[rumor.about]) > 30) this.adjustOpinion(v, this.player, -4);
+    }
+    if (req.act === 'plead') {
+      let d = 0.15 + this.opinion(v, this.player) / 300;
+      if (yes) d += 0.12;
+      if (no) d *= 0.5;
+      if ((v.pleaded || 0) > 2) { d *= 0.5; this.adjustOpinion(v, this.player, -3); }
+      v.lean = clamp(v.lean + d, -1, 1);
+      // Pleading with a grudge-holder in the peacemaker errand softens the grudge itself.
+      if (this.errand.id === 'peacemaker' && yes) for (const g of v.grudges) if (g.to === 'mabel') g.weight = Math.max(0, g.weight - 0.12);
+    }
+    this.emit('playerReply', { who: v.first, reply });
+  }
+
+  acceptOffer() {
+    const o = this.playerOffer;
+    if (!o) return { ok: false };
+    const v = this.byId[o.from];
+    this.playerOffer = null;
+    this.emit('offer', null);
+    if (this.player.coins < o.price) return { ok: false, why: 'Not enough coins' };
+    if ((v.inventory[o.good] || 0) < o.qty) return { ok: false, why: `${v.first} has run out` };
+    v.inventory[o.good] -= o.qty; v.coins += o.price;
+    this.player.coins -= o.price;
+    this.player.inventory[o.good] = (this.player.inventory[o.good] || 0) + o.qty;
+    this.adjustOpinion(v, this.player, o.price > o.fair * 1.3 ? 1 : 4);
+    this.trades++;
+    return { ok: true };
+  }
+  declineOffer() {
+    const o = this.playerOffer;
+    if (!o) return;
+    this.playerOffer = null;
+    this.emit('offer', null);
+    if (o.price <= o.fair) this.adjustOpinion(this.byId[o.from], this.player, -1);
+  }
+  offerToPlayer(o) {
+    this.playerOffer = { ...o, expires: this.clock + 20 };
+    this.emit('offer', this.playerOffer);
+  }
+}
+
+function playerLine(act, plan, v, sim) {
+  switch (act) {
+    case 'chat': return `Good day, ${v.first}.`;
+    case 'ask_news': return `What news, ${v.first}?`;
+    case 'spread': return `Have you heard? ${plan.playerText.replace(/, says the stranger$/, '')}.`;
+    case 'plead': return `${v.first}, I need you at the meeting. Help me ${sim.errand.pitch}.`;
+    case 'gift': return `Here, ${v.first}. Three coins, for your trouble.`;
+    case 'buy': return `I’d buy some ${plan.good}, ${v.first}.`;
+    case 'say': return plan.playerText;
+    default: return '…';
+  }
+}
+
+export { GOODS };

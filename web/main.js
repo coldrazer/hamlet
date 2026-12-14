@@ -13,6 +13,7 @@ import { wireRecap } from './ui/recap.js';
 import { wireStick, wireInstall } from './ui/touch.js';
 import { nexusReport, reportHtml, downloadJson } from './ui/nexus.js';
 import { store, drawWeb, hitWeb, villageTabHtml, journalHtml, openCastEditor, openScenarioEditor } from './ui/village.js';
+import { bubbleRank, placeBoxes } from './ui/bubbles.js';
 import { WEATHER, ENDINGS, dailyRound, hhmm, questFor, scenarioCode, parseScenarioCode } from './core/village.js';
 import { scheduledPlace } from './core/villagers.js';
 import { spriteCanvas, tileRects, buildingRects, treeRects, windowSpots, paintRects, facing, SPRITE_W, SPRITE_H } from './ui/sprites.js';
@@ -42,7 +43,7 @@ const state = {
   errand: 'watch',
   selected: null,
   tab: 'models',
-  zoom: matchMedia('(max-width: 860px)').matches ? 'follow' : 'fit',
+  zoom: 'follow',
   keys: new Set(),
   sessionId: Math.random().toString(36).slice(2, 12),
   flashes: new Map(), // villager id -> { lane, until, latency }
@@ -385,10 +386,12 @@ function camera() {
   if (state.zoom === 'follow') {
     scale = Math.max(fit, Math.min(r.width, r.height) / (11 * TILE));
     const p = state.spectator ? focusPoint(state.sim, state.focus) : state.sim.player;
+    const talkEl = document.querySelector('#talk');
+    const cover = talkEl && !talkEl.hidden && r.width <= 860 ? Math.min(r.height * 0.6, talkEl.offsetHeight || 0) : 0;
     ox = r.width / 2 - (p.x * TILE + 8) * scale;
-    oy = r.height / 2 - (p.y * TILE + 8) * scale;
+    oy = (r.height - cover) / 2 - (p.y * TILE + 8) * scale;
     ox = Math.min(0, Math.max(r.width - worldW * scale, ox));
-    oy = Math.min(0, Math.max(r.height - worldH * scale, oy));
+    oy = Math.min(0, Math.max(r.height - cover - worldH * scale, oy));
     if (worldW * scale < r.width) ox = (r.width - worldW * scale) / 2;
     if (worldH * scale < r.height) oy = (r.height - worldH * scale) / 2;
   } else {
@@ -442,14 +445,16 @@ function draw(now) {
     for (const b of BUILDINGS) { const [sx, sy] = toScreen(cam, b.x + b.w / 2 - 0.5, b.y + b.h - 0.2); if (b.id.startsWith('cott')) continue; ctx.fillText(b.name, sx, sy); }
   }
   const near = sim.nearestVillager(2.5);
+  const allNames = cam.scale >= 2.2;
   for (const v of sim.villagers) {
-    if (v === state.selected || v === near) {
-      const [sx, sy] = toScreen(cam, v.x, v.y);
-      ctx.fillStyle = v === near ? '#f0b45a' : '#f1e6d2';
-      ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
-    }
+    const lit = v === state.selected || v === near;
+    if (!lit && !allNames) continue;
+    const [sx, sy] = toScreen(cam, v.x, v.y);
+    if (sx < -40 || sy < -20 || sx > cam.w + 40 || sy > cam.h + 20) continue;
+    ctx.fillStyle = v === near ? '#f0b45a' : lit ? '#f1e6d2' : 'rgba(241,230,210,0.6)';
+    ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
   }
-  for (const b of sim.bubbles) drawBubble(cam, b, fs);
+  for (const box of layoutBubbles(cam, fs)) paintBubble(box);
 }
 
 // Gossip ripples: an arc from teller to listener that fades in 2.5 s.
@@ -536,29 +541,41 @@ function drawPerson(p, now) {
   ctx.globalAlpha = 1;
 }
 
-function drawBubble(cam, b, fs) {
+// Speech bubbles: measure them all, keep the ones that matter most, and nudge
+// overlapping ones apart so two conversations never print on top of each other.
+function layoutBubbles(cam, fs) {
   const sim = state.sim;
-  const who = b.who === 'player' ? sim.player : b.who === 'companion' ? sim.companion : sim.byId[b.who];
-  if (!who) return;
-  const [sx, sy0] = toScreen(cam, who.x, who.y);
-  const sy = sy0 - 16 * cam.scale - 6;
-  const maxW = Math.min(220, cam.w * 0.6);
-  const words = b.text.split(' ');
-  const lines = [];
-  let line = '';
-  for (const w of words) {
-    const t = line ? line + ' ' + w : w;
-    if (ctx.measureText(t).width > maxW - 14 && line) { lines.push(line); line = w; } else line = t;
-    if (lines.length >= 3) break;
-  }
-  if (line && lines.length < 3) lines.push(line);
   const lh = fs + 3;
-  const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 14;
-  const bh = lines.length * lh + 8;
-  let bx = Math.max(4, Math.min(cam.w - bw - 4, sx - bw / 2));
-  let by = Math.max(4, sy - bh);
+  const maxW = Math.min(220, cam.w * 0.6);
+  const p = sim.player;
+  const info = { talkWith: state.talkWith?.id, selected: state.selected?.id, dist: (b) => { const v = sim.byId[b.who]; return v ? Math.hypot(v.x - p.x, v.y - p.y) / 10 : 9; } };
+  const boxes = [];
+  for (const b of sim.bubbles) {
+    const who = b.who === 'player' ? sim.player : b.who === 'companion' ? sim.companion : sim.byId[b.who];
+    if (!who) continue;
+    const [sx, sy0] = toScreen(cam, who.x, who.y);
+    if (sx < -60 || sx > cam.w + 60 || sy0 < -20 || sy0 > cam.h + 60) continue;
+    const words = b.text.split(' ');
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const t = line ? line + ' ' + w : w;
+      if (ctx.measureText(t).width > maxW - 14 && line) { lines.push(line); line = w; } else line = t;
+      if (lines.length >= 3) break;
+    }
+    if (line && lines.length < 3) lines.push(line);
+    const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 14;
+    const bh = lines.length * lh + 8;
+    const sy = sy0 - 16 * cam.scale - 6;
+    boxes.push({ b, sx, lines, lh, w: bw, h: bh, x: sx - bw / 2, y: Math.max(4, sy - bh), rank: bubbleRank(b, sim, info) });
+  }
+  boxes.sort((a, z) => a.rank - z.rank);
+  return placeBoxes(boxes, { w: cam.w, max: cam.w < 500 ? 3 : 6 });
+}
+function paintBubble({ b, sx, lines, lh, x: bx, y: by, w: bw, h: bh }) {
+  const sim = state.sim;
   const age = sim.clock - b.at;
-  ctx.globalAlpha = Math.min(1, (b.until - sim.clock) / 0.6, age / 0.15);
+  ctx.globalAlpha = Math.max(0, Math.min(1, (b.until - sim.clock) / 0.6, age / 0.15));
   ctx.fillStyle = b.who === 'player' ? '#f0b45a' : '#f6efe2';
   roundRect(bx, by, bw, bh, 7); ctx.fill();
   ctx.beginPath(); ctx.moveTo(Math.min(Math.max(sx - 4, bx + 6), bx + bw - 10), by + bh); ctx.lineTo(Math.min(Math.max(sx, bx + 10), bx + bw - 6), by + bh + 5); ctx.lineTo(Math.min(Math.max(sx + 4, bx + 14), bx + bw - 2), by + bh); ctx.fill();
@@ -607,19 +624,12 @@ function loop(now) {
 // ---------- HUD and panels ----------
 function refreshHud() {
   const sim = state.sim;
-  $('#clock').textContent = `Day ${sim.day()} · ${sim.clockText()} · ${WEATHER[sim.weather]?.label || ''}`;
-  const m = sim.measures();
-  const tone = (v, good) => (good ? (v >= 50 ? 'var(--good)' : 'var(--warn)') : v > 55 ? 'var(--bad)' : 'var(--ink)');
-  $('#meters').innerHTML = [
-    ['Standing', m.standing + '%', tone(m.standing, true), 'How the vote would go if held now'],
-    ['Harmony', m.harmony, 'var(--ink)', 'How villagers feel about each other'],
-    ['Reputation', m.reputation, m.reputation < -15 ? 'var(--bad)' : 'var(--ink)', 'How villagers feel about you. Below -40 they send you away.'],
-    ['Tension', m.tension, tone(m.tension, false), 'Grudges and accusations in the air'],
-    ['Coins', sim.player.coins, 'var(--accent)', 'Your purse'],
-  ].map(([k, v, c, t]) => `<span class="meter" title="${t}">${k} <b style="color:${c}">${v}</b></span>`).join('');
+  $('#clock').textContent = `${tr('hud.clock', { day: sim.day(), time: sim.clockText() })} · ${WEATHER[sim.weather]?.label || ''}`;
+  $('#meters').innerHTML = metersHtml(sim);
   const s = sim.metrics.summary();
   const liveNow = sim.useLive();
-  $('#spend').innerHTML = `<span class="${liveNow ? 'live' : 'sim'}">${liveNow ? 'Live' : sim.settings.provider === 'live' ? 'Simulated (cap)' : 'Demo'}</span> · ${usd(s.cost)} · ${(s.fastShare * 100).toFixed(0)}% fast`;
+  $('#spend').innerHTML = `<span class="${liveNow ? 'live' : 'sim'}">${esc(liveNow ? tr('hud.live') : sim.settings.provider === 'live' ? tr('hud.simCap') : tr('hud.demo'))}</span> · ${usd(s.cost)} · ${esc(tr('hud.fast', { pct: (s.fastShare * 100).toFixed(0) }))}`;
+  $('#panelBtn')?.setAttribute?.('aria-pressed', String(!document.body.classList.contains('panel-off')));
   $('#pauseBtn').textContent = sim.paused ? tr('hud.resume') : tr('hud.pause');
   $('#speedBtn').textContent = `${sim.settings.speed}×`;
   $('#zoomBtn').textContent = state.zoom === 'fit' ? tr('hud.zoomIn') : tr('hud.whole');
@@ -627,6 +637,18 @@ function refreshHud() {
   $('#talkHint').hidden = !near || !$('#talk').hidden || !!sim.gameOver;
   if (near) $('#talkHint').textContent = tr('hud.talkTo', { name: near.first });
   refreshMeeting();
+}
+
+// The vote and the purse lead; the three village measures sit quieter beside them
+// (on phones they fold away until you tap the meters).
+function metersHtml(sim) {
+  const m = sim.measures();
+  const tone = (v, good) => (good ? (v >= 50 ? 'var(--good)' : 'var(--warn)') : v > 55 ? 'var(--bad)' : 'var(--ink)');
+  const vote = Math.max(0, Math.min(100, m.standing));
+  return `<span class="meter main vote" title="${esc(tr('hud.voteTip'))}">${esc(tr('hud.vote'))} <b style="color:${tone(m.standing, true)}">${m.standing}%</b><i class="mini"><i style="width:${vote}%;background:${tone(m.standing, true)}"></i></i></span>` +
+    `<span class="meter main" title="${esc(tr('hud.coinsTip'))}">${esc(tr('hud.coins'))} <b style="color:var(--accent)">${sim.player.coins}</b></span>` +
+    [['harmony', m.harmony, 'var(--ink)'], ['reputation', m.reputation, m.reputation < -15 ? 'var(--bad)' : 'var(--ink)'], ['tension', m.tension, tone(m.tension, false)]]
+      .map(([k, v, c]) => `<span class="meter minor" title="${esc(tr('hud.' + k + 'Tip'))}">${esc(tr('hud.' + k))} <b style="color:${c}">${v}</b></span>`).join('');
 }
 
 function refreshMeeting() {
@@ -643,7 +665,12 @@ function refreshMeeting() {
     opts.map((o) => `<div class="row"><span style="width:64px">${esc(o)}</span><div class="fill" style="width:${(tally[o] || 0) * 9}px"></div><span>${tally[o] || 0}</span></div>`).join('');
 }
 
-function setTab(t) {
+const isPhone = () => matchMedia('(max-width: 860px)').matches;
+function setTab(t, user) {
+  if (user && isPhone()) {
+    const open = document.body.classList.contains('sheet');
+    document.body.classList.toggle('sheet', !(open && state.tab === t));
+  }
   state.tab = t;
   document.querySelectorAll('#tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === t); b.setAttribute?.('aria-selected', String(b.dataset.tab === t)); });
   document.querySelectorAll('.tab').forEach((d) => d.classList.toggle('on', d.id === 'tab-' + t));
@@ -672,8 +699,24 @@ function renderVillage(sim, force) {
     tab.innerHTML = villageTabHtml(sim, { esc });
     const c = $('#webCanvas');
     c.onpointerdown = (e) => { const v = hitWeb(c, e.clientX, e.clientY); if (v) { state.selected = v; renderVillage(sim, true); } };
+    const big = document.querySelector('#webBigBtn');
+    if (big) big.onclick = () => openBigWeb(sim);
   }
   drawWeb($('#webCanvas'), sim, state.selected?.id);
+  if (state.webBig) drawWeb(document.querySelector('#webCanvasBig'), sim, state.selected?.id);
+}
+
+function openBigWeb(sim) {
+  $('#editorTitle').textContent = tr('village.webTitle');
+  $('#editorBody').innerHTML = `<canvas id="webCanvasBig" class="web-big" aria-label="Relationship web, large"></canvas><div class="small muted">${esc(tr('village.webHint'))}</div>`;
+  $('#editorActions').innerHTML = '<button id="webBigDone" class="primary">Done</button>';
+  $('#editor').hidden = false;
+  state.webBig = true;
+  const c = document.querySelector('#webCanvasBig');
+  c.onpointerdown = (e) => { const v = hitWeb(c, e.clientX, e.clientY); if (v) { state.selected = v; drawWeb(c, sim, v.id); } };
+  drawWeb(c, sim, state.selected?.id);
+  $('#webBigDone').onclick = closeEditor;
+  $('#editorClose').onclick = closeEditor;
 }
 
 function renderJournal(sim, force) {
@@ -834,7 +877,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     seg('parallel', [['all', 'All 20 at once'], ['limited', 'Up to 12']], 'Thinking in parallel') +
     (state.live ? '' : seg('demoFailures', [[true, 'Show now and then'], [false, 'Never']], 'Simulated failures', 'Demo only: about 1 call in 200 fails and the fallback model answers, so you can see the switch.')) : '') +
     (state.features?.analytics ? seg('shareStats', [[true, 'Share'], [false, 'Don’t share']], 'Anonymous play stats', 'How long games last, which endings people reach and where they stop. No names, nothing you type. Off if your browser asks sites not to track.') : '') +
-    `<div class="setting"><div class="row"><button id="resetPrefsBtn">${esc(tr('set.reset'))}</button><button id="keysBtn">${esc(tr('set.keys'))}</button><button id="tutBtn">${esc(tr('set.tutorial'))}</button></div><div class="small muted">Your settings are kept in this browser for next time.</div></div>` +
+    `<div class="setting"><div class="row"><button id="resetPrefsBtn">${esc(tr('set.reset'))}</button><button id="keysBtn">${esc(tr('set.keys'))}</button><button id="tutBtn">${esc(tr('set.tutorial'))}</button><button id="setFeedbackBtn">${esc(tr('set.feedback'))}</button></div><div class="small muted">Your settings are kept in this browser for next time.</div></div>` +
     (inGame ? `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>` : '');
   target.querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
     const key = g.dataset.key;
@@ -860,6 +903,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     toast('Settings are back to how they started.');
   });
   on('keysBtn', () => showKeys());
+  on('setFeedbackBtn', () => { closeEditor(); state.ops.openFeedback(); });
   on('tutBtn', () => { closeEditor(); if (state.sim && !state.sim.gameOver) state.tutorial.start(); else { state.wantTutorial = true; toast('The tutorial starts when you enter the village.'); } });
   if (!inGame) return;
   on('newGameBtn', () => { buildStart(); $('#startScreen').hidden = false; });
@@ -877,7 +921,7 @@ function openSettingsDialog() {
   $('#setDone').onclick = closeEditor;
   $('#editorClose').onclick = closeEditor;
 }
-function closeEditor() { $('#editor').hidden = true; }
+function closeEditor() { $('#editor').hidden = true; state.webBig = false; }
 
 function showKeys() {
   $('#editorTitle').textContent = 'Keyboard keys';
@@ -899,25 +943,35 @@ function openTalk(v, by = 'player') {
   $('#talkName').textContent = v.name;
   $('#talkRole').textContent = v.role;
   refreshTalkFace();
-  const acts = [
-    ['chat', tr('act.chat')], ['ask_news', tr('act.ask_news')], ['spread', tr('act.spread')], ['plead', tr('act.plead')],
-    ['gift', tr('act.gift')], ...(v.makes ? [['buy', tr('act.buy', { good: v.makes })]] : []), ['say', tr('act.say')],
-  ];
-  const fq = questFor(sim, v, 'fetch');
-  if (fq) acts.unshift(['give', tr('act.give', { good: fq.good })]);
+  const quest = [];
   const word = questFor(sim, v, 'word');
-  if (word) acts.unshift(['deliver', tr('act.deliver', { name: sim.byId[word.giver].first })]);
+  if (word) quest.push(['deliver', tr('act.deliver', { name: sim.byId[word.giver].first })]);
+  const fq = questFor(sim, v, 'fetch');
+  if (fq) quest.push(['give', tr('act.give', { good: fq.good })]);
+  const groups = talkGroups(quest, v.makes ? tr('act.buy', { good: v.makes }) : null);
   if (state.talkBy === 'companion') $('#talkRole').textContent = tr('talk.friend', { role: v.role });
-  $('#talkActions').innerHTML = acts.map(([a, l], i) => `<button data-act="${a}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"` : ''}>${i < 9 ? `<span class="kn" aria-hidden="true">${i + 1}</span>` : ''}${esc(l)}</button>`).join('');
-  $('#talkActions').querySelectorAll('button').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
+  let n = 0;
+  $('#talkActions').innerHTML = groups.map((g) => `<div class="act-group${g.key === 'quest' ? ' quest' : ''}"><span class="act-label">${esc(tr(g.label))}</span>${g.acts.map(([a, l]) => { const i = n++; return `<button data-act="${a}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"` : ''}>${i < 9 ? `<span class="kn" aria-hidden="true">${i + 1}</span>` : ''}${esc(l)}</button>`; }).join('')}</div>`).join('');
+  const acts = groups.flatMap((g) => g.acts);
+  $('#talkActions').querySelectorAll('button[data-act]').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
   $('#talkSub').hidden = true;
   $('#talk').hidden = false;
+  document.body.classList.toggle('talking', true);
   state.tutorial.note('talk');
   announce(`Talking to ${v.name}, ${v.role}. Press 1 to ${Math.min(9, acts.length)} to pick what to say, Esc to leave.`, true);
   $('#talkActions').querySelector('button')?.focus?.({ preventScroll: true });
 }
+// Talk actions in groups: the errand first, then talking, swaying, and trading.
+function talkGroups(quest, buyLabel) {
+  return [
+    { key: 'quest', label: 'talk.grpQuest', acts: quest },
+    { key: 'talk', label: 'talk.grpTalk', acts: [['chat', tr('act.chat')], ['ask_news', tr('act.ask_news')], ['say', tr('act.say')]] },
+    { key: 'sway', label: 'talk.grpSway', acts: [['plead', tr('act.plead')], ['spread', tr('act.spread')]] },
+    { key: 'trade', label: 'talk.grpTrade', acts: [['gift', tr('act.gift')], ...(buyLabel ? [['buy', buyLabel]] : [])] },
+  ].filter((g) => g.acts.length);
+}
 function talkBody() { const sim = state.sim; return state.talkBy === 'companion' && sim?.companion ? sim.companion : sim?.player; }
-function closeTalk() { state.talkWith = null; state.talkBy = 'player'; $('#talk').hidden = true; listener?.stop(); }
+function closeTalk() { state.talkWith = null; state.talkBy = 'player'; $('#talk').hidden = true; document.body.classList.toggle('talking', false); listener?.stop(); }
 
 // Add-on 17: the face of whoever you're talking to, updated after each reply.
 function refreshTalkFace() {
@@ -1092,9 +1146,13 @@ function wireInput() {
     const id = hitTimeline($('#timeline'), e.clientX, e.clientY);
     if (id != null) state.whatIf.open(id);
   });
-  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { setTab(b.dataset.tab); state.tutorial.note('tab', b.dataset.tab); } });
+  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.tab) { setTab(b.dataset.tab, true); state.tutorial.note('tab', b.dataset.tab); } });
   $('#pauseBtn').onclick = () => { if (state.sim) state.sim.paused = !state.sim.paused; };
   $('#speedBtn').onclick = () => { if (state.sim) setSpeed(nextSpeed(state.sim.settings.speed)); };
+  const panelBtn = document.querySelector('#panelBtn');
+  if (panelBtn) panelBtn.onclick = () => { document.body.classList.toggle('panel-off', !document.body.classList.contains('panel-off')); };
+  const metersEl = document.querySelector('#meters');
+  if (metersEl) metersEl.onclick = () => { const hud = document.querySelector('#hud'); hud?.classList.toggle('more', !hud.classList.contains('more')); };
   $('#zoomBtn').onclick = () => { state.zoom = state.zoom === 'fit' ? 'follow' : 'fit'; };
   $('#talkClose').onclick = closeTalk;
   $('#talkHint').onclick = () => { const v = state.sim?.nearestVillager(2.5); if (v) openTalk(v); };
@@ -1118,7 +1176,7 @@ async function renderDaily(sim, g) {
   const score = dailyScore(g);
   box.hidden = false;
   const server = !!state.features?.daily;
-  const board = (list) => list.length ? `<ol class="board">${list.map((e) => `<li><b>${esc(e.name)}</b> <span>${e.score}</span>${e.win ? ' <span class="tag">won</span>' : ''}</li>`).join('')}</ol>` : `<p class="muted small">${esc(tr('daily.none'))}</p>`;
+  const board = (list) => list.length ? `<ol class="daily-board">${list.map((e) => `<li><b>${esc(e.name)}</b> <span>${e.score}</span>${e.win ? ' <span class="tag">won</span>' : ''}</li>`).join('')}</ol>` : `<p class="muted small">${esc(tr('daily.none'))}</p>`;
   const local = () => store.get('hamlet.daily', {})[date] || [];
   box.innerHTML = `<h3>${esc(tr('daily.title', { date }))}</h3><p><b>${esc(tr('daily.score', { score }))}</b> <span class="muted small">${esc(tr('daily.how'))}</span></p>` +
     `<div class="row"><input id="dailyName" maxlength="16" placeholder="${esc(tr('daily.name'))}" value="${esc(store.get('hamlet.dailyName', ''))}" autocomplete="nickname"><button id="dailyPost" class="primary">${esc(tr('daily.post'))}</button></div>` +
@@ -1161,7 +1219,7 @@ function setSpeed(v) {
 // Add-on 44: what each key in access.js asks for.
 function doKey(a) {
   const sim = state.sim;
-  if (a.type === 'talkAction') { const b = $('#talkActions').querySelectorAll('button')[a.index]; b?.click(); }
+  if (a.type === 'talkAction') { const b = $('#talkActions').querySelectorAll('button[data-act]')[a.index]; b?.click(); }
   else if (a.type === 'tab') { setTab(a.tab); state.tutorial.note('tab', a.tab); announce(`${a.tab} tab.`, true); }
   else if (a.type === 'select') {
     const order = selectionOrder(sim);

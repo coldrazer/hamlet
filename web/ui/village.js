@@ -80,7 +80,7 @@ export function villageTabHtml(sim, { esc }) {
     <div class="small"><b>Weather:</b> ${esc(w.label)}. <span class="muted">${esc(w.line)}</span></div>
     <h3>How each part of the village sees you</h3>
     ${groups.map((g) => `<div class="grow" title="${esc(g.members.join(', '))}"><span>${esc(g.label)}</span>${bar(g.avg)}<b>${g.avg > 0 ? '+' : ''}${g.avg}</b></div>`).join('')}
-    <h3>Who likes whom</h3>
+    <h3 class="row-h">Who likes whom <button id="webBigBtn" class="small">Bigger view</button></h3>
     <canvas id="webCanvas" aria-label="Relationship web: green lines are friends, red lines are bad blood, dashed lines are how villagers feel about you"></canvas>
     <div class="small muted">Green is friendship, red is bad blood, thicker is stronger. Dashed lines run to you. Tap a name to pick that villager.</div>
     <h3>Endings found</h3>
@@ -88,6 +88,13 @@ export function villageTabHtml(sim, { esc }) {
 }
 
 // ---------- Journal tab (add-on 11) ----------
+// Open favours stay on top; done and missed ones fold away under a count.
+export function favoursHtml(quests, label, esc) {
+  const row = (q) => `<div class="small q-${q.status}"><span class="tag">${label[q.status]}</span> ${esc(q.text)}</div>`;
+  const open = quests.filter((q) => q.status === 'open'), past = quests.filter((q) => q.status !== 'open');
+  return (open.length ? open.map(row).join('') : '<div class="small muted">Nothing open right now.</div>') +
+    (past.length ? `<details class="past"><summary class="small muted">Done and missed (${past.length})</summary>${past.map(row).join('')}</details>` : '');
+}
 export function journalHtml(sim, { esc }) {
   const known = [...sim.player.rumors].map((id) => sim.rumors.get(id)).filter((r) => r && r.source !== 'player');
   const clues = known.filter((r) => r.topic === 'theft');
@@ -97,7 +104,7 @@ export function journalHtml(sim, { esc }) {
   const tone = { praise: 'praised', smear: 'ran down', blame: 'blamed for the chapel box' };
   return `
     <h3 style="margin-top:0">Favours</h3>
-    ${quests.length ? quests.map((q) => `<div class="small q-${q.status}"><span class="tag">${label[q.status]}</span> ${esc(q.text)}</div>`).join('') : '<div class="small muted">No one has asked you for anything yet. Chat with people.</div>'}
+    ${quests.length ? favoursHtml(quests, label, esc) : '<div class="small muted">No one has asked you for anything yet. Chat with people.</div>'}
     ${sim.theft ? `<h3>Clues about the chapel box</h3>${clues.length ? clues.map((r) => `<div class="small">“${esc(r.claim)}” <span class="muted">from ${esc(sim.byId[r.source]?.first || 'someone')}</span></div>`).join('') : '<div class="small muted">Nothing yet. Ask around, and ask early risers.</div>'}` : ''}
     <h3>News you’ve heard</h3>
     ${news.length ? news.slice(-12).reverse().map((r) => `<div class="small">“${esc(r.claim)}”</div>`).join('') : '<div class="small muted">Nothing yet.</div>'}

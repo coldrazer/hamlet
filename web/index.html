@@ -22,6 +22,7 @@
   <div class="meters" id="meters"></div>
   <div class="spend" id="spend" title="Model spend this session"></div>
   <div class="hud-buttons">
+    <button id="panelBtn" title="Show or hide the side panel" aria-pressed="true" data-i18n="hud.panel">Panel</button>
     <button id="pauseBtn" title="Pause (P)">Pause</button>
     <button id="speedBtn" title="Game speed">1×</button>
     <button id="zoomBtn" title="Zoom">Zoom</button>
@@ -58,14 +59,16 @@
 
   <aside id="panel">
     <nav id="tabs" role="tablist">
+      <span class="tab-group" data-i18n="tabs.nexus">Nexus</span>
       <button role="tab" aria-controls="tab-models" data-tab="models" class="on" data-i18n="tab.models">Models</button>
       <button role="tab" aria-controls="tab-router" data-tab="router" data-i18n="tab.router">Router</button>
       <button role="tab" aria-controls="tab-chronicle" data-tab="chronicle" data-i18n="tab.chronicle">Chronicle</button>
+      <span class="tab-group" data-i18n="tabs.village">Village</span>
       <button role="tab" aria-controls="tab-talklog" data-tab="talklog" data-i18n="tab.talklog">Talk</button>
       <button role="tab" aria-controls="tab-inspect" data-tab="inspect" data-i18n="tab.inspect">Villager</button>
       <button role="tab" aria-controls="tab-village" data-tab="village" data-i18n="tab.village">Village</button>
       <button role="tab" aria-controls="tab-journal" data-tab="journal" data-i18n="tab.journal">Journal</button>
-      <button role="tab" aria-controls="tab-settings" data-tab="settings" data-i18n="tab.settings">Settings</button>
+      <button role="tab" aria-controls="tab-settings" data-tab="settings" class="tab-gear" data-i18n="tab.settings">Settings</button>
     </nav>
     <div class="tab on" role="tabpanel" id="tab-models"></div>
     <div class="tab" role="tabpanel" id="tab-router"></div>
@@ -86,14 +89,17 @@
     <div id="errandCards" class="errands"></div>
     <div class="start-row">
       <label><span data-i18n="start.models">Models</span> <select id="startProvider"></select></label>
-      <label><span data-i18n="start.effort">Effort</span> <select id="startEffort"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="max">Max</option></select></label>
-      <label><span data-i18n="start.seed">Seed</span> <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
-      <label class="check"><input id="startCoop" type="checkbox"> <span data-i18n="start.coop">Two players on one keyboard</span></label>
     </div>
     <p class="muted small" id="modeNote"></p>
-    <div class="row start-actions"><button id="startBtn" class="primary" data-i18n="start.enter">Enter the village</button><button id="dailyBtn"><span data-i18n="start.daily">Today’s village</span> <span id="dailyDate" class="muted small"></span></button><button id="continueBtn" hidden>Continue</button><button id="howBtn" data-i18n="start.how">How to play</button><button id="startSettingsBtn" data-i18n="start.settings">Settings</button></div>
+    <div class="row start-actions"><button id="startBtn" class="primary" data-i18n="start.enter">Enter the village</button><button id="continueBtn" hidden>Continue</button><button id="dailyBtn"><span data-i18n="start.daily">Today’s village</span> <span id="dailyDate" class="muted small"></span></button></div>
+    <div class="row start-links"><button id="howBtn" class="link" data-i18n="start.how">How to play</button><button id="startSettingsBtn" class="link" data-i18n="start.settings">Settings</button></div>
     <details class="start-more">
-      <summary>Make it your own</summary>
+      <summary data-i18n="start.moreOpts">More options</summary>
+      <div class="start-row">
+        <label><span data-i18n="start.effort">Effort</span> <select id="startEffort"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="max">Max</option></select></label>
+        <label><span data-i18n="start.seed">Seed</span> <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
+        <label class="check"><input id="startCoop" type="checkbox"> <span data-i18n="start.coop">Two players on one keyboard</span></label>
+      </div>
       <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>
       <div class="row"><input id="codeInput" placeholder="Village code, like HAM-XY-WN" autocomplete="off"><button id="codeBtn">Use code</button></div>
       <div class="row"><input id="saveCodeInput" placeholder="Save code, like oak-river-lamp-wren-42" autocomplete="off"><button id="saveCodeBtn">Load save</button></div>
@@ -108,16 +114,16 @@
     <h1 id="endTitle"></h1>
     <p id="endReason"></p>
     <p id="endEnding" class="small"></p>
-    <div id="endStats"></div>
-    <p id="endCode" class="small"></p>
-    <div id="dailyBox" hidden></div>
-    <div id="endReport"></div>
+    <div class="row end-actions"><button id="againBtn" class="primary" data-i18n="end.again">Play again</button></div>
     <div id="recap">
       <img id="recapImg" alt="Recap card for this game">
       <canvas id="recapCanvas" hidden></canvas>
       <div class="row"><button id="recapDownload">Download card</button><button id="recapShare">Share</button><button id="recapCopy">Copy summary</button></div>
     </div>
-    <button id="againBtn" class="primary" data-i18n="end.again">Play again</button>
+    <div id="dailyBox" hidden></div>
+    <div id="endStats"></div>
+    <p id="endCode" class="small"></p>
+    <details class="end-report"><summary data-i18n="end.report">Nexus report</summary><div id="endReport"></div></details>
   </div>
 </div>
 

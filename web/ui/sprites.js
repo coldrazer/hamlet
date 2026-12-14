@@ -249,3 +249,44 @@ export function spriteCanvas(p, dir, step) {
 export function clearSpriteCache() { cache.clear(); }
 
 export function paintRects(g, rects) { for (const [x, y, w, h, c] of rects) { g.fillStyle = c; g.fillRect(x, y, w, h); } }
+
+// PR 10: the furniture of each district as pixel rects. d comes from decorFor() in world.js.
+export function decorRects(d, TILE = 16) {
+  const R = [];
+  const px = d.x * TILE, py = d.y * TILE;
+  const add = (x, y, w, h, c) => R.push([px + x, py + y, w, h, c]);
+  const shadow = (x, y, w) => add(x, y, w, 2, 'rgba(0,0,0,0.25)');
+  switch (d.kind) {
+    case 'grave': shadow(4, 13, 9); add(5, 4, 7, 9, '#8a8680'); add(6, 3, 5, 1, '#8a8680'); add(6, 5, 5, 7, '#a8a49c'); add(8, 6, 1, 4, '#6a665e'); add(7, 7, 3, 1, '#6a665e'); break;
+    case 'yew': shadow(2, 13, 12); add(7, 10, 2, 4, '#4a321e'); add(4, 2, 8, 9, '#1a3320'); add(3, 5, 10, 5, '#1a3320'); add(5, 3, 4, 3, '#24452a'); break;
+    case 'herbbed': add(1, 4, 14, 10, '#5a3a22'); for (let i = 0; i < 4; i++) { add(2 + i * 3, 5, 2, 3, '#6aa04a'); add(3 + i * 3, 9, 2, 3, i % 2 ? '#9ac060' : '#4a8a3a'); } add(4, 6, 1, 1, '#d8c060'); add(10, 10, 1, 1, '#b070c0'); break;
+    case 'dyerack': add(2, 3, 1, 11, '#5a3e28'); add(13, 3, 1, 11, '#5a3e28'); add(2, 3, 12, 1, '#5a3e28'); add(4, 4, 2, 7, '#c070c0'); add(7, 4, 2, 6, '#e0b030'); add(10, 4, 2, 8, '#4a7ab0'); break;
+    case 'woodpile': shadow(1, 13, 14); for (let r = 0; r < 3; r++) for (let i = 0; i < 4 - (r ? 1 : 0); i++) { add(1 + i * 4 + r * 2, 10 - r * 3, 3, 3, '#8a5a32'); add(2 + i * 4 + r * 2, 11 - r * 3, 1, 1, '#c89a62'); } break;
+    case 'anvil': shadow(3, 12, 10); add(6, 9, 4, 3, '#3a3a40'); add(3, 6, 11, 3, '#4a4a52'); add(2, 6, 3, 2, '#4a4a52'); add(4, 6, 8, 1, '#6a6a74'); add(5, 12, 6, 2, '#5a3e28'); break;
+    case 'barrel': shadow(3, 13, 10); add(4, 4, 8, 10, '#7a4a28'); add(3, 6, 10, 6, '#7a4a28'); add(3, 6, 10, 1, '#3a3a3a'); add(3, 11, 10, 1, '#3a3a3a'); add(5, 4, 6, 1, '#9a6a3a'); break;
+    case 'crate': shadow(2, 13, 12); add(2, 4, 12, 10, '#a07a48'); add(2, 4, 12, 1, '#c09a62'); add(2, 8, 12, 1, '#6a4a28'); add(2, 4, 1, 10, '#6a4a28'); add(13, 4, 1, 10, '#6a4a28'); break;
+    case 'lamp': add(5, 14, 6, 2, 'rgba(0,0,0,0.25)'); add(7, 4, 2, 11, '#2f2a26'); add(5, 1, 6, 4, '#2f2a26'); add(6, 2, 4, 2, '#e8c070'); break;
+    case 'bench': shadow(1, 12, 14); add(1, 7, 14, 3, '#8a6440'); add(1, 5, 14, 1, '#6a4a2a'); add(2, 10, 2, 3, '#5a3e28'); add(12, 10, 2, 3, '#5a3e28'); break;
+    case 'board': shadow(1, 13, 14); add(2, 2, 12, 9, '#6a4a2a'); add(3, 3, 10, 7, '#c8a878'); add(4, 4, 3, 2, '#f1e6d2'); add(8, 4, 4, 3, '#f1e6d2'); add(5, 7, 4, 2, '#f1e6d2'); add(3, 11, 2, 3, '#5a3e28'); add(11, 11, 2, 3, '#5a3e28'); break;
+    case 'flowerbed': add(1, 6, 14, 8, '#5a3a22'); for (let i = 0; i < 5; i++) { add(2 + i * 3, 7 + (i % 2) * 3, 2, 2, ['#d86a8a', '#e8c64a', '#f2e9d8', '#9a7ad8', '#e07a4a'][i]); add(2 + i * 3, 9 - (i % 2) * 2, 1, 2, '#4a8a3a'); } break;
+    case 'cart': shadow(1, 13, 14); add(1, 5, 12, 5, '#8a6440'); add(1, 5, 12, 1, '#a88458'); add(13, 7, 3, 1, '#5a3e28'); add(2, 9, 4, 4, '#3a2a1a'); add(3, 10, 2, 2, '#8a6440'); add(8, 9, 4, 4, '#3a2a1a'); add(9, 10, 2, 2, '#8a6440'); break;
+    case 'timber': shadow(0, 13, 16); for (let r = 0; r < 3; r++) add(0, 5 + r * 3, 16, 2, r % 2 ? '#b08a52' : '#c89a62'); add(0, 5, 1, 8, '#8a6a3a'); add(15, 5, 1, 8, '#8a6a3a'); break;
+    case 'sawhorse': add(2, 6, 12, 2, '#a07a48'); add(3, 8, 1, 6, '#6a4a28'); add(12, 8, 1, 6, '#6a4a28'); add(6, 4, 6, 2, '#c89a62'); break;
+    case 'washing': add(1, 2, 1, 12, '#5a3e28'); add(14, 2, 1, 12, '#5a3e28'); add(1, 3, 14, 1, '#d8d0c0'); add(3, 4, 3, 5, '#f2e9d8'); add(7, 4, 3, 4, '#c070c0'); add(11, 4, 2, 6, '#5a7aa0'); break;
+    case 'boat': add(1, 5, 14, 6, '#6b4a30'); add(2, 4, 12, 1, '#8a6440'); add(3, 6, 10, 3, '#4a3424'); add(0, 6, 2, 3, '#6b4a30'); add(14, 6, 2, 3, '#6b4a30'); add(7, 6, 1, 3, '#8a6440'); break;
+    case 'haystack': shadow(1, 13, 14); add(3, 4, 10, 10, '#d8b85a'); add(1, 8, 14, 6, '#d8b85a'); add(5, 2, 6, 2, '#e8c86a'); add(4, 6, 1, 6, '#b8983a'); add(9, 5, 1, 7, '#b8983a'); break;
+    case 'scarecrow': add(7, 4, 2, 11, '#5a3e28'); add(2, 6, 12, 2, '#5a3e28'); add(5, 6, 6, 5, '#8a5a3a'); add(6, 1, 4, 4, '#e8d8a0'); add(5, 0, 6, 2, '#6a4a2a'); add(2, 8, 2, 2, '#d8b85a'); add(12, 8, 2, 2, '#d8b85a'); break;
+    case 'fence': add(0, 7, 16, 2, '#8a6440'); add(0, 11, 16, 1, '#8a6440'); add(1, 5, 2, 9, '#6a4a2a'); add(13, 5, 2, 9, '#6a4a2a'); break;
+    case 'sheep': shadow(2, 12, 12); add(3, 5, 10, 7, '#efeadf'); add(2, 6, 12, 5, '#efeadf'); add(12, 5, 3, 4, '#3a3530'); add(4, 12, 1, 2, '#3a3530'); add(10, 12, 1, 2, '#3a3530'); add(5, 6, 2, 1, '#ffffff'); break;
+    case 'reeds': for (let i = 0; i < 5; i++) { add(2 + i * 3, 4 + (i % 2) * 2, 1, 10 - (i % 2) * 2, i % 2 ? '#6a8a3a' : '#4a6a2a'); if (i % 2 === 0) add(2 + i * 3, 3 + (i % 2) * 2, 1, 2, '#6a4a2a'); } break;
+    case 'sign': add(5, 14, 6, 2, 'rgba(0,0,0,0.25)'); add(7, 2, 2, 13, '#5a3e28'); add(2, 3, 9, 3, '#a07a48'); add(9, 3, 2, 3, '#a07a48'); add(5, 7, 10, 3, '#a07a48'); add(3, 4, 6, 1, '#6a4a28'); add(7, 8, 6, 1, '#6a4a28'); break;
+    default: break;
+  }
+  return R;
+}
+
+// The bits that light up at night (lamp heads), in pixels.
+export function decorGlow(d, TILE = 16) {
+  if (d.kind !== 'lamp') return [];
+  return [[d.x * TILE + 5, d.y * TILE + 1, 6, 4]];
+}

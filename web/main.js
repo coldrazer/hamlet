@@ -1,6 +1,7 @@
 // Hamlet in the browser: drawing, input and panels around the Sim.
 import { Sim } from './core/sim.js';
-import { W, H, TILE, T, BUILDINGS, PROPS, idx } from './core/world.js';
+import { W, H, TILE, T, BUILDINGS, PROPS, idx, DISTRICTS, SIGNPOSTS, decorFor, mapPlaces } from './core/world.js';
+import { mapPins, drawTownMap, hitMap, edgeMarker, walkTargetOf, PIN_KINDS } from './ui/townmap.js';
 import { ERRANDS, projectTally, errandOptions } from './core/errands.js';
 import { LiveProvider } from './core/providers.js';
 import { DEFAULT_SETTINGS, DEMO_SEED } from './core/config.js';
@@ -16,7 +17,7 @@ import { store, drawWeb, hitWeb, villageTabHtml, journalHtml, openCastEditor, op
 import { bubbleRank, placeBoxes } from './ui/bubbles.js';
 import { WEATHER, ENDINGS, dailyRound, hhmm, questFor, scenarioCode, parseScenarioCode } from './core/village.js';
 import { scheduledPlace } from './core/villagers.js';
-import { spriteCanvas, tileRects, buildingRects, treeRects, windowSpots, paintRects, facing, SPRITE_W, SPRITE_H } from './ui/sprites.js';
+import { spriteCanvas, tileRects, buildingRects, treeRects, windowSpots, paintRects, facing, decorRects, decorGlow, SPRITE_W, SPRITE_H } from './ui/sprites.js';
 import { portraitCanvas, expressionFor, EXPRESSION_WORD } from './ui/portraits.js';
 import { createVoices, createSound, createListener, canListen, shouldSpeak, partOfDay } from './ui/audio.js';
 import { loadPrefs, savePrefs, nextSpeed, pickPrefs, PREFS } from './core/prefs.js';
@@ -253,6 +254,9 @@ function begin(sim, { loaded = false } = {}) {
   $('#startScreen').hidden = true;
   $('#endScreen').hidden = true;
   state.faces.clear();
+  state.track = null;
+  state.decor = decorFor(sim.world);
+  if (state.mapOpen) closeEditor();
   sound.unlock();
   prerender(sim);
   renderSettings();
@@ -382,6 +386,13 @@ function prerender(sim) {
     if (p.kind === 'stall') { g.fillStyle = '#7a4a2a'; g.fillRect(px + 1, py + 6, 14, 8); g.fillStyle = p.x % 2 ? '#c94f4f' : '#e8d8b0'; g.fillRect(px, py + 2, 16, 5); }
     if (p.kind === 'wheel') { g.strokeStyle = '#5e4128'; g.lineWidth = 2; g.beginPath(); g.arc(px + 8, py + 8, 7, 0, 7); g.stroke(); g.beginPath(); g.moveTo(px + 1, py + 8); g.lineTo(px + 15, py + 8); g.moveTo(px + 8, py + 1); g.lineTo(px + 8, py + 15); g.stroke(); }
   }
+  paintDecor(g, sim);
+}
+
+// PR 10: each district's furniture, baked into the ground layer in both 2D looks.
+function paintDecor(g, sim) {
+  const decor = state.decor || decorFor(sim.world);
+  for (const d of [...decor].sort((a, b) => a.y - b.y)) paintRects(g, decorRects(d, TILE));
 }
 
 // Add-on 16: the same village as pixel art.
@@ -402,6 +413,7 @@ function prerenderPixel(g, sim, rng, tiles) {
     if (p.kind === 'stall') { const c = p.x % 2 ? '#c94f4f' : '#e8d8b0'; paintRects(g, [[px + 1, py + 7, 14, 7, '#7a4a2a'], [px + 1, py + 7, 14, 1, '#5a3418'], [px, py + 1, 16, 5, c], [px + 2, py + 1, 3, 5, '#f4efe4'], [px + 8, py + 1, 3, 5, '#f4efe4'], [px + 3, py + 9, 2, 2, '#e0a060'], [px + 9, py + 9, 2, 2, '#c84040']]); }
     if (p.kind === 'wheel') { g.strokeStyle = '#5e4128'; g.lineWidth = 2; g.beginPath(); g.arc(px + 8, py + 8, 7, 0, 7); g.stroke(); g.lineWidth = 1; for (let a = 0; a < 6; a++) { g.beginPath(); g.moveTo(px + 8, py + 8); g.lineTo(px + 8 + Math.cos(a) * 7, py + 8 + Math.sin(a) * 7); g.stroke(); } }
   }
+  paintDecor(g, sim);
 }
 
 const SKIN = ['#f1c9a5', '#d9a77e', '#b47a52', '#8a5a3a', '#e8b896'];
@@ -482,6 +494,13 @@ function draw(now) {
     ctx.fillStyle = `rgba(255,200,110,${Math.min(0.9, a * 2)})`;
     for (const b of BUILDINGS) for (const [x, y, w, hh] of windowSpots(b, TILE)) ctx.fillRect(x, y, w, hh);
   }
+  if (a > 0.12) {
+    // Lamp heads glow, with a soft pool of light on the ground.
+    for (const d of state.decor || []) for (const [x, y, w, hh] of decorGlow(d, TILE)) {
+      ctx.fillStyle = `rgba(255,200,110,${Math.min(0.18, a * 0.4)})`; ctx.beginPath(); ctx.arc(x + w / 2, y + 12, 14, 0, 7); ctx.fill();
+      ctx.fillStyle = `rgba(255,214,130,${Math.min(0.95, a * 2.2)})`; ctx.fillRect(x, y, w, hh);
+    }
+  }
 
   drawOverlays(sim, cam);
 }
@@ -509,6 +528,7 @@ function drawOverlays(sim, cam) {
   ctx.textAlign = 'center';
   // Over the bright 3D ground, labels need a dark halo to stay readable.
   if (cam.three) { ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 3; }
+  drawDistrictLabels(sim, cam, fs);
   if (cam.scale >= 1.3) {
     ctx.fillStyle = 'rgba(241,230,210,0.55)';
     for (const b of BUILDINGS) { const [sx, sy] = toScreen(cam, b.x + b.w / 2 - 0.5, b.y + b.h - 0.2); if (b.id.startsWith('cott')) continue; ctx.fillText(b.name, sx, sy); }
@@ -523,8 +543,93 @@ function drawOverlays(sim, cam) {
     ctx.fillStyle = v === near ? '#f0b45a' : lit ? '#f1e6d2' : 'rgba(241,230,210,0.6)';
     ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
   }
+  drawSignposts(sim, cam, fs);
   ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
+  drawWayMarker(sim, cam, fs);
   for (const box of layoutBubbles(cam, fs)) paintBubble(box);
+}
+
+// PR 10: district names over the whole-town view, in both looks.
+function districtName(id) { const d = DISTRICTS.find((x) => x.id === id); return d ? tr('district.' + id) || d.name : id; }
+function drawDistrictLabels(sim, cam, fs) {
+  if (state.zoom !== 'fit') return;
+  ctx.save();
+  ctx.font = `700 ${Math.round(fs * 1.2)}px ui-serif, Georgia, serif`;
+  ctx.textAlign = 'center';
+  if (!cam.three) { ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 4; }
+  ctx.fillStyle = 'rgba(255,244,220,0.88)';
+  for (const d of DISTRICTS) {
+    const [sx, sy] = toScreen(cam, d.label[0], d.label[1]);
+    if (sx < 0 || sy < 0 || sx > cam.w || sy > cam.h) continue;
+    ctx.fillText(districtName(d.id).toUpperCase(), sx, sy);
+  }
+  ctx.restore();
+}
+
+// PR 10: a signpost's arms are read out when you stand next to it.
+const ARROW = { left: '←', right: '→', up: '↑', down: '↓' };
+function drawSignposts(sim, cam, fs) {
+  if (state.zoom === 'fit' || cam.scale < 1.2 || state.spectator) return;
+  const p = sim.player;
+  for (const s of SIGNPOSTS) {
+    if (Math.hypot(p.x - s.x, p.y - s.y) > 3.5) continue;
+    const [sx, sy] = cam.three ? cam.head(s.x, s.y) : toScreen(cam, s.x, s.y - 0.9);
+    ctx.save();
+    ctx.font = `600 ${fs}px ui-rounded, system-ui, sans-serif`;
+    const lines = s.arms.map(([id, dir]) => (dir === 'left' ? `${ARROW[dir]} ${districtName(id)}` : `${districtName(id)} ${ARROW[dir]}`));
+    const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 12, lh = fs + 4;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(122,90,54,0.92)';
+    roundRect(sx - w / 2, sy - lh * lines.length - 4, w, lh * lines.length + 4, 4); ctx.fill();
+    ctx.fillStyle = '#fff4dc'; ctx.textAlign = 'center';
+    lines.forEach((l, i) => ctx.fillText(l, sx, sy - lh * (lines.length - i) + fs));
+    ctx.restore();
+  }
+}
+
+// PR 10: the way-marker. A ring where you're going, or an arrow at the edge when it's off screen.
+function trackPoint(sim) {
+  const t = state.track;
+  if (!t) return null;
+  const v = t.id && sim.byId[t.id];
+  return v ? { x: v.x, y: v.y } : { x: t.x, y: t.y };
+}
+function drawWayMarker(sim, cam, fs) {
+  const tp = trackPoint(sim);
+  if (!tp || state.spectator) return;
+  const [px, py] = cam.three ? cam.project(tp.x, tp.y, 0).slice(0, 2) : toScreen(cam, tp.x, tp.y);
+  const talkEl = document.querySelector('#talk');
+  const cover = talkEl && !talkEl.hidden && cam.w <= 860 ? Math.min(cam.h * 0.6, talkEl.offsetHeight || 0) : 0;
+  const m = edgeMarker([px, py], { w: cam.w, h: cam.h - cover });
+  const pulse = state.settings.reducedMotion ? 0 : (Math.sin(performance.now() / 260) + 1) * 2;
+  ctx.save();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#f0b45a'; ctx.fillStyle = '#f0b45a';
+  if (m.on) {
+    const r = Math.max(8, 9 * cam.scale) + pulse;
+    ctx.beginPath(); ctx.ellipse(m.x, m.y + 4 * cam.scale, r, r * 0.55, 0, 0, 7); ctx.stroke();
+  } else {
+    const d = Math.round(Math.hypot(tp.x - sim.player.x, tp.y - sim.player.y));
+    ctx.translate(m.x, m.y); ctx.rotate(m.angle);
+    ctx.beginPath(); ctx.moveTo(14 + pulse, 0); ctx.lineTo(-6, -9); ctx.lineTo(-6, 9); ctx.closePath();
+    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 4; ctx.fill();
+    ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
+    ctx.font = `600 ${fs}px ui-rounded, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    const lx = Math.max(50, Math.min(cam.w - 50, m.x - Math.cos(m.angle) * 34)), ly = Math.max(fs + 4, Math.min(cam.h - cover - 6, m.y - Math.sin(m.angle) * 22));
+    ctx.fillStyle = '#fff4dc';
+    ctx.fillText(tr('map.away', { place: state.track.label, n: d }), lx, ly);
+  }
+  ctx.restore();
+}
+function checkArrival(sim) {
+  const tp = trackPoint(sim);
+  if (!tp) return;
+  if (Math.hypot(tp.x - sim.player.x, tp.y - sim.player.y) <= 1.6) {
+    const label = state.track.label;
+    state.track = null;
+    toast(tr('map.arrived', { place: label }));
+    announce(tr('map.arrived', { place: label }), true);
+  }
 }
 
 // Gossip ripples: an arc from teller to listener that fades in 2.5 s.
@@ -679,12 +784,15 @@ function loop(now) {
     const talkV = state.talkWith;
     if (talkV && sim.distTo(talkV, talkBody()) > 4) closeTalk();
     if (state.spectator) state.focus = pickFocus(sim, state.focus);
+    else checkArrival(sim);
     const lp = state.lastPos;
     if (lp) { const d = Math.hypot(sim.player.x - lp.x, sim.player.y - lp.y); if (d > 0.01) { state.tutorial.note('moved', d); lp.x = sim.player.x; lp.y = sim.player.y; } }
   }
   // Add-on 44: the map's text stand-in for screen readers, refreshed every few seconds.
   if (sim && now - (state.lastAria || 0) > 5000) { state.lastAria = now; canvas.setAttribute?.('aria-label', `Village map. ${describeScene(sim)}`); }
   draw(now);
+  if (state.mapOpen && !document.querySelector('#mapCanvas')) { state.mapOpen = false; $('#editor').classList.remove('map-open'); }
+    if (sim && state.mapOpen && now - (state.lastMap || 0) > 200) { state.lastMap = now; drawMapScreen(); }
   if (sim) drawTimeline($('#timeline'), sim);
   if (sim && state.spectator && now - (state.lastOverlay || 0) > 500) { state.lastOverlay = now; renderOverlay(sim); }
   if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); sound.setPart(partOfDay(sim.hour(), { meeting: sim.meeting.phase !== 'none', over: !!sim.gameOver })); }
@@ -992,7 +1100,104 @@ function openSettingsDialog() {
   $('#setDone').onclick = closeEditor;
   $('#editorClose').onclick = closeEditor;
 }
-function closeEditor() { $('#editor').hidden = true; state.webBig = false; }
+function closeEditor() { $('#editor').hidden = true; state.webBig = false; if (state.mapOpen) { state.mapOpen = false; $('#editor').classList.remove('map-open'); } }
+
+// ---------- PR 10: the town map screen ----------
+function mapPlaceList(sim) {
+  // Buildings and landmarks by district, in district order, for keys and screen readers.
+  const places = mapPlaces(sim.world);
+  const order = DISTRICTS.map((d) => d.id);
+  return places.sort((a, b) => order.indexOf(a.district) - order.indexOf(b.district) || a.name.localeCompare(b.name));
+}
+function openMap() {
+  const sim = state.sim;
+  if (!sim) return;
+  closeTalk();
+  const list = mapPlaceList(sim);
+  state.mapOpen = true;
+  state.mapFocus = state.mapFocus && list.some((p) => p.key === state.mapFocus) ? state.mapFocus : null;
+  $('#editor').classList.add('map-open');
+  $('#editorTitle').textContent = tr('map.title');
+  const legend = PIN_KINDS.filter((k) => k !== 'track' && (k !== 'you' || !state.spectator) && (k !== 'friend' || sim.companion))
+    .map((k) => `<span class="pin-key"><i class="pin ${k}"></i>${esc(tr('map.pin.' + k))}</span>`).join('');
+  const groups = DISTRICTS.map((d) => {
+    const items = list.filter((p) => p.district === d.id);
+    if (!items.length) return '';
+    return `<div class="map-group"><b>${esc(districtName(d.id))}</b>${items.map((p) => `<button class="link map-place" data-key="${esc(p.key)}">${esc(p.name)}</button>`).join('')}</div>`;
+  }).join('');
+  $('#editorBody').innerHTML = `<canvas id="mapCanvas" class="town-map" aria-label="${esc(tr('map.aria'))}"></canvas>` +
+    `<div class="map-legend small">${legend}</div>` +
+    `<p class="small muted">${esc(tr(state.spectator ? 'map.hintWatch' : 'map.hint'))}</p>` +
+    `<details class="map-places"><summary>${esc(tr('map.places'))}</summary><div class="map-groups">${groups}</div></details>`;
+  $('#editorActions').innerHTML = `${state.track ? `<button id="mapClear">${esc(tr('map.clear'))}</button>` : ''}<button id="mapDone" class="primary">${esc(tr('map.close'))}</button>`;
+  $('#editor').hidden = false;
+  const c = $('#mapCanvas');
+  c.onpointerdown = (e) => {
+    const r = c.getBoundingClientRect();
+    const hit = hitMap(state.mapRegions || [], e.clientX - r.left, e.clientY - r.top);
+    if (!hit) return;
+    if (hit.kind === 'villager') state.selected = sim.byId[hit.villager] || state.selected;
+    goTo(hit);
+  };
+  for (const b of $('#editorBody').querySelectorAll('.map-place')) {
+    b.onclick = () => { const p = list.find((x) => x.key === b.dataset.key); if (p) goTo({ kind: 'place', key: p.key, label: p.name, x: p.x, y: p.y }); };
+    b.onfocus = () => { state.mapFocus = b.dataset.key; drawMapScreen(); };
+  }
+  $('#mapDone').onclick = closeEditor;
+  $('#editorClose').onclick = closeEditor;
+  const clr = document.querySelector('#mapClear');
+  if (clr) clr.onclick = () => { state.track = null; openMap(); };
+  drawMapScreen();
+  state.tutorial?.note?.('map', true);
+  announce(tr('map.opened'), true);
+}
+function drawMapScreen() {
+  const sim = state.sim, c = document.querySelector('#mapCanvas');
+  if (!sim || !c) return;
+  const r = c.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(200, Math.round(r.width || 600)), h = Math.max(140, Math.round(r.height || (w * H) / W));
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const names = Object.fromEntries(DISTRICTS.map((d) => [d.id, districtName(d.id)]));
+  const out = drawTownMap(g, sim, w, h, { pins: mapPins(sim, { track: state.track, spectator: state.spectator }), names, focusKey: state.mapFocus, selectedId: state.selected?.id });
+  state.mapRegions = out.regions;
+}
+// Walk to a place, pin or villager picked on the map, and set the way-marker.
+function goTo(item) {
+  const sim = state.sim;
+  if (!sim) return;
+  if (state.spectator) { state.mapFocus = item.key || null; return drawMapScreen(); }
+  const label = item.label || item.key;
+  state.track = item.villager ? { id: item.villager, label } : { x: item.x, y: item.y, label, key: item.key };
+  const to = walkTargetOf(sim, item);
+  const ok = sim.walkPlayerTo(to.x, to.y) || sim.walkPlayerTo(to.x, to.y + 1) || sim.walkPlayerTo(to.x, to.y - 1) || sim.walkPlayerTo(to.x + 1, to.y) || sim.walkPlayerTo(to.x - 1, to.y);
+  closeEditor();
+  toast(tr(ok ? 'map.walking' : 'map.marked', { place: label }));
+  announce(tr(ok ? 'map.walking' : 'map.marked', { place: label }), true);
+}
+// Arrow keys move the focus ring between places; Enter walks there.
+function mapKey(e) {
+  const list = mapPlaceList(state.sim);
+  const btns = [...document.querySelectorAll('#editorBody .map-place')];
+  if (e.code === 'Escape' || e.code === 'KeyM') { closeEditor(); return true; }
+  if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.code)) {
+    const i = Math.max(-1, list.findIndex((p) => p.key === state.mapFocus));
+    const step = e.code === 'ArrowRight' || e.code === 'ArrowDown' ? 1 : -1;
+    const p = list[(i + step + list.length) % list.length];
+    state.mapFocus = p.key;
+    announce(`${p.name}, ${districtName(p.district)}.`, true);
+    drawMapScreen();
+    return true;
+  }
+  if (e.code === 'Enter' && state.mapFocus && !(e.target && e.target.tagName === 'BUTTON')) {
+    const p = list.find((x) => x.key === state.mapFocus);
+    if (p) goTo({ kind: 'place', key: p.key, label: p.name, x: p.x, y: p.y });
+    return true;
+  }
+  return !!btns.length && false;
+}
 
 function showKeys() {
   $('#editorTitle').textContent = 'Keyboard keys';
@@ -1180,11 +1385,12 @@ function wireInput() {
     const sim = state.sim;
     if (!sim) return;
     if (state.whatIf?.isOpen()) { if (e.code === 'Escape') state.whatIf.close(); return; }
+    if (state.mapOpen) { if (mapKey(e)) e.preventDefault(); return; }
     if (e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return; // let the focused button take it
     if (sim.companion && keyMap2[e.code]) { (state.keys2 ||= new Set()).add(keyMap2[e.code]); e.preventDefault(); return; }
     if (sim.companion && e.code === 'KeyO') { const v = sim.nearestVillager(2.5, sim.companion); if (v) openTalk(v, 'companion'); e.preventDefault(); return; }
     if (keyMap[e.code]) { state.keys.add(keyMap[e.code]); e.preventDefault(); }
-    if (state.spectator) return;
+    if (state.spectator) { if (e.code === 'KeyM') { openMap(); e.preventDefault(); } return; } // watching: the map is view-only
     if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
     if (e.code === 'Escape') { if (!$('#editor').hidden) closeEditor(); else closeTalk(); }
     if (e.code === 'KeyP') sim.paused = !sim.paused;
@@ -1232,6 +1438,8 @@ function wireInput() {
   const metersEl = document.querySelector('#meters');
   if (metersEl) metersEl.onclick = () => { const hud = document.querySelector('#hud'); hud?.classList.toggle('more', !hud.classList.contains('more')); };
   $('#zoomBtn').onclick = () => { state.zoom = state.zoom === 'fit' ? 'follow' : 'fit'; };
+  const mapBtn = document.querySelector('#mapBtn');
+  if (mapBtn) mapBtn.onclick = () => openMap();
   $('#talkClose').onclick = closeTalk;
   $('#talkHint').onclick = () => { const v = state.sim?.nearestVillager(2.5); if (v) openTalk(v); };
 }
@@ -1315,6 +1523,7 @@ function doKey(a) {
   } else if (a.type === 'describe') announce(describeScene(sim), true);
   else if (a.type === 'replay') announce(lastHeard || 'Nobody has spoken near you yet.', true);
   else if (a.type === 'zoom') state.zoom = state.zoom === 'fit' ? 'follow' : 'fit';
+  else if (a.type === 'map') openMap();
   else if (a.type === 'help') showKeys();
   else if (a.type === 'speed') {
     const L = PREFS.speed, i = Math.max(0, L.indexOf(sim.settings.speed));

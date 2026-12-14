@@ -294,3 +294,23 @@ body.look3d #view3d { display: block; }
 body.look3d #view { background: transparent; }
 @media (max-width: 860px) { body.talking.look3d #view3d { height: 100%; } }
 body.chroma #view3d { visibility: hidden; }
+
+/* ---------- PR 10: town map screen ---------- */
+#editor.map-open .card { max-width: 980px; }
+canvas.town-map { display: block; width: 100%; aspect-ratio: 48 / 30; max-height: 68vh; border-radius: 10px; border: 1px solid var(--line); background: #e9dcc0; cursor: pointer; touch-action: manipulation; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 2px; }
+.pin-key { display: inline-flex; align-items: center; gap: 5px; }
+.pin-key .pin { width: 11px; height: 11px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: inline-block; border: 2px solid rgba(0,0,0,.45); }
+.pin.you { background: #f0b45a; } .pin.friend { background: #5ab0f0; } .pin.errand { background: #c94f4f; } .pin.favour { background: #5aa86a; } .pin.meeting { background: #8a5ad6; }
+.map-places summary { cursor: pointer; color: var(--accent); margin-top: 4px; }
+.map-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 14px; margin-top: 8px; }
+.map-group { display: grid; gap: 2px; align-content: start; }
+.map-group b { font-size: 0.8em; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.map-place { text-align: left; min-height: 32px; }
+#mapBtn { font-weight: 700; }
+@media (max-width: 860px) {
+  #editor.map-open { padding: 0; }
+  #editor.map-open .card { max-width: none; height: 100%; border-radius: 0; overflow: auto; padding: 12px; box-sizing: border-box; }
+  canvas.town-map { max-height: 62vh; }
+  .map-place { min-height: 44px; }
+}

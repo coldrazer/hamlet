@@ -111,6 +111,10 @@ The browser sends nothing to a static host or when it's offline.
 - **Talk out loud.** In "Say…", Speak listens through the browser's speech recognition and puts your words in the box for you to check before sending. The usual typing guard applies. The button hides where the browser can't listen (Chrome, Edge and Safari can).
 - **Music and sound.** Music made in the browser with Web Audio changes with dawn, day, evening, night and the meeting, and never quite loops. Sounds for talk nearby, coins, news learned, votes, the meeting bell, a new day and the ending. Settings has volume for each, and nothing plays until your first tap.
 
+- **Tutorial.** Your first game opens a six-step guide: walk, talk, ask for news, read the Models tab, try a what-if on the timeline, then your errand. Each step waits for you to do it, and Skip ends it. "How to play" on the start screen and in Settings runs it again.
+- **Settings kept between visits.** Game speed (½× to 4×), text size, music, sound, voices, look, colours, motion, markers and screen reader lines live in the browser and come back next time, and Settings is on the start screen too. Model and spend settings stay with each game. Reset puts them back. The system's reduced-motion wish is the starting point.
+- **Accessibility.** The whole game plays from the keyboard: 1 to 9 pick what to say, 1 to 8 open tabs, [ and ] step through villagers nearest first, G walks there, L reads where you are and who's near, R repeats the last line said near you, H lists the keys. Screen readers hear the lines near you (or only who you're talking to, or none), the map has a text description that updates, and there's a skip link and visible focus. A colour-blind safe palette (Okabe-Ito) and a high-contrast one; lanes also differ by shape.
+
 All of these are made in code: no image, audio or voice files, and no paid generation. AI-made art or voices (for example a hosted image or voice model) would cost credits, so they wait for the owner's yes.
 
 ## Layout
@@ -122,7 +126,8 @@ web/            the game (static, ES modules, no build step)
   main.js       drawing, input and panels
   ui/           router timeline, what-if replay, recap card, phone stick, install,
                 relationship web, journal, villager and errand editors,
-                pixel sprites, portraits, voices, mic and music
+                pixel sprites, portraits, voices, mic and music,
+                tutorial and accessibility (keys, scene text, palettes)
   sw.js         offline cache for demo mode
 server/         game server, /api/think proxy, admin page, logs, play stats, save codes
 tools/          headless runner, session report, icon maker, load test, deploy, sw list

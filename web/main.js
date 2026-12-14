@@ -18,6 +18,9 @@ import { scheduledPlace } from './core/villagers.js';
 import { spriteCanvas, tileRects, buildingRects, treeRects, windowSpots, paintRects, facing, SPRITE_W, SPRITE_H } from './ui/sprites.js';
 import { portraitCanvas, expressionFor, EXPRESSION_WORD } from './ui/portraits.js';
 import { createVoices, createSound, createListener, canListen, shouldSpeak, partOfDay } from './ui/audio.js';
+import { loadPrefs, savePrefs, nextSpeed, pickPrefs, PREFS } from './core/prefs.js';
+import { colors, setPalette, describeScene, keyAction, KEY_HELP, selectionOrder, TABS } from './ui/access.js';
+import { createTutorial } from './ui/tutorial.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -30,7 +33,7 @@ const state = {
   sim: null,
   live: false,
   serverCaps: null,
-  settings: { ...DEFAULT_SETTINGS },
+  settings: { ...DEFAULT_SETTINGS, ...loadPrefs(store, { reducedMotionQuery: matchMedia('(prefers-reduced-motion: reduce)').matches }) },
   errand: 'watch',
   selected: null,
   tab: 'models',
@@ -49,6 +52,26 @@ const unlockAudio = () => sound.unlock();
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, unlockAudio, { passive: true });
 let lastBlip = 0;
 
+// Add-ons 43 and 44: apply the player's look settings to the page.
+function applyLook() {
+  const st = state.settings;
+  const root = document.documentElement;
+  root.style.setProperty('--fs', `${14 * (st.textSize || 1)}px`);
+  const pal = setPalette(st.colors);
+  for (const k of ['fast', 'strong', 'good', 'bad', 'warn']) root.style.setProperty(`--${k}`, pal[k]);
+  document.body.classList.toggle('reduced', !!st.reducedMotion);
+  document.body.classList.toggle('contrast', st.colors === 'contrast');
+}
+
+// Add-on 44: a quiet line for screen readers, and the last thing said near you.
+let lastHeard = '', lastSr = 0;
+function announce(text, force = false) {
+  const el = $('#sr');
+  if (!el || (!force && performance.now() - lastSr < 1500)) return;
+  lastSr = performance.now();
+  el.textContent = text;
+}
+
 // ---------- boot ----------
 async function boot() {
   try {
@@ -63,13 +86,17 @@ async function boot() {
       state.features = cfg.features || null;
     }
   } catch { /* static host: demo only */ }
+  applyLook();
   state.ops = createOps({ state, $, esc, toast });
+  state.tutorial = createTutorial({ $, store, onChange: (step) => announce(step === 'done' ? 'Tutorial finished.' : `Tutorial: ${$('#tutText').textContent}`, true) });
   $('#feedbackBtn').onclick = () => state.ops.openFeedback();
   state.code = () => state.sim ? scenarioCode({ seed: state.sim.seed, errand: state.sim.errand.custom ? 'custom' : state.sim.errand.id, effort: state.sim.settings.effort }) || '' : '';
   buildStart();
   readPlayCode();
   wireInput();
   state.whatIf = createWhatIf({ $, esc, usd, ms, intentLabel: INTENT_LABEL, getSim: () => state.sim });
+  const openWhatIf = state.whatIf.open;
+  state.whatIf.open = (id) => { state.tutorial.note('whatif'); return openWhatIf(id); };
   state.recap = wireRecap({ $, toast, getSim: () => state.sim });
   wireStick({ $, state });
   wireInstall({ $, toast });
@@ -115,6 +142,9 @@ function buildStart() {
   $('#saveCodeBtn').onclick = async () => { const save = await state.ops.loadFromCode($('#saveCodeInput').value); if (save) loadGame(save); };
   $('#saveCodeInput').onkeydown = (e) => { if (e.key === 'Enter') $('#saveCodeBtn').click(); };
   $('#againBtn').onclick = () => { $('#endScreen').hidden = true; $('#startScreen').hidden = false; };
+  // Add-ons 42 and 43 from the start screen.
+  $('#howBtn').onclick = () => { state.wantTutorial = true; startGame(); };
+  $('#startSettingsBtn').onclick = () => openSettingsDialog();
 }
 
 function startGame() {
@@ -166,6 +196,13 @@ function begin(sim, { loaded = false } = {}) {
   sim.on('meeting', () => { toast('The meeting has begun. Watch the votes come in.'); sound.play('bell'); });
   // Add-ons 18 and 20: voices and sounds for what happens near you.
   sim.on('say', (line) => {
+    // Add-on 44: screen readers hear lines as the Screen reader setting says.
+    if (line.whoId !== sim.player.id) {
+      const mine = state.talkWith && (line.whoId === state.talkWith.id || line.toId === state.talkWith.id);
+      if (line.nearPlayer || mine) lastHeard = `${line.who}: ${line.text}`;
+      const mode = state.settings.announce || 'near';
+      if (mode !== 'off' && (mine || (mode === 'near' && line.nearPlayer))) announce(`${line.who} says: ${line.text}`, mine);
+    }
     if (shouldSpeak(line, { mode: state.settings.voices, talkWith: state.talkWith?.id, playerId: sim.player.id })) voices.speak(sim.byId[line.whoId] || { id: line.whoId }, line.text);
     if (line.nearPlayer && performance.now() - lastBlip > 400) { lastBlip = performance.now(); sound.play('talk'); }
   });
@@ -182,6 +219,11 @@ function begin(sim, { loaded = false } = {}) {
   prerender(sim);
   renderSettings();
   setTab(state.tab);
+  state.lastPos = { x: sim.player.x, y: sim.player.y };
+  // Add-on 42: the tutorial runs on a player's first game, or when they ask for it.
+  if (state.wantTutorial || (!loaded && state.tutorial.shouldOffer())) state.tutorial.start();
+  state.wantTutorial = false;
+  announce(`${sim.errand.title}. ${describeScene(sim)} Press H for keys.`, true);
 }
 
 function loadGame(given = null) {
@@ -189,7 +231,7 @@ function loadGame(given = null) {
   if (!save) return toast('No saved game in this browser.', 'warn');
   try {
     const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
-    const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });
+    const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { ...pickPrefs(state.settings), provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });
     begin(sim, { loaded: true });
     toast(`Loaded: ${save.label}.`);
   } catch (err) {
@@ -455,8 +497,8 @@ function drawPerson(p, now) {
   const pulse = p.thinking && !state.settings.reducedMotion ? 0.55 + 0.45 * Math.sin(now / 110) : 1;
   const my = cy - (state.settings.art !== 'simple' ? 15 : 14) + bob;
   ctx.globalAlpha = pulse;
-  if (lane === 'fast') { ctx.fillStyle = '#3fd0ff'; ctx.beginPath(); ctx.arc(cx, my, 2.4, 0, 7); ctx.fill(); }
-  else { ctx.fillStyle = '#ff5ad9'; ctx.beginPath(); ctx.moveTo(cx, my - 3.4); ctx.lineTo(cx + 3.4, my); ctx.lineTo(cx, my + 3.4); ctx.lineTo(cx - 3.4, my); ctx.closePath(); ctx.fill(); }
+  if (lane === 'fast') { ctx.fillStyle = colors.fast; ctx.beginPath(); ctx.arc(cx, my, 2.4, 0, 7); ctx.fill(); }
+  else { ctx.fillStyle = colors.strong; ctx.beginPath(); ctx.moveTo(cx, my - 3.4); ctx.lineTo(cx + 3.4, my); ctx.lineTo(cx, my + 3.4); ctx.lineTo(cx - 3.4, my); ctx.closePath(); ctx.fill(); }
   ctx.globalAlpha = 1;
 }
 
@@ -486,7 +528,7 @@ function drawBubble(cam, b, fs) {
   ctx.fillStyle = b.who === 'player' ? '#f0b45a' : '#f6efe2';
   roundRect(bx, by, bw, bh, 7); ctx.fill();
   ctx.beginPath(); ctx.moveTo(Math.min(Math.max(sx - 4, bx + 6), bx + bw - 10), by + bh); ctx.lineTo(Math.min(Math.max(sx, bx + 10), bx + bw - 6), by + bh + 5); ctx.lineTo(Math.min(Math.max(sx + 4, bx + 14), bx + bw - 2), by + bh); ctx.fill();
-  if (b.lane && b.who !== 'player') { ctx.fillStyle = b.lane === 'fast' ? '#3fd0ff' : '#ff5ad9'; ctx.fillRect(bx, by + 4, 3, bh - 8); }
+  if (b.lane && b.who !== 'player') { ctx.fillStyle = b.lane === 'fast' ? colors.fast : colors.strong; ctx.fillRect(bx, by + 4, 3, bh - 8); }
   ctx.fillStyle = '#2a2016';
   ctx.textAlign = 'left';
   lines.forEach((l, i) => ctx.fillText(l, bx + 8, by + 4 + (i + 1) * lh - 3));
@@ -510,7 +552,11 @@ function loop(now) {
     sim.step(dt / 2); sim.step(dt / 2);
     const talkV = state.talkWith;
     if (talkV && sim.distTo(talkV, sim.player) > 4) closeTalk();
+    const lp = state.lastPos;
+    if (lp) { const d = Math.hypot(sim.player.x - lp.x, sim.player.y - lp.y); if (d > 0.01) { state.tutorial.note('moved', d); lp.x = sim.player.x; lp.y = sim.player.y; } }
   }
+  // Add-on 44: the map's text stand-in for screen readers, refreshed every few seconds.
+  if (sim && now - (state.lastAria || 0) > 5000) { state.lastAria = now; canvas.setAttribute?.('aria-label', `Village map. ${describeScene(sim)}`); }
   draw(now);
   if (sim) drawTimeline($('#timeline'), sim);
   if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); sound.setPart(partOfDay(sim.hour(), { meeting: sim.meeting.phase !== 'none', over: !!sim.gameOver })); }
@@ -558,7 +604,7 @@ function refreshMeeting() {
 
 function setTab(t) {
   state.tab = t;
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  document.querySelectorAll('#tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === t); b.setAttribute?.('aria-selected', String(b.dataset.tab === t)); });
   document.querySelectorAll('.tab').forEach((d) => d.classList.toggle('on', d.id === 'tab-' + t));
   if (t === 'settings') renderSettings();
   if (state.sim) refreshPanel(true);
@@ -715,49 +761,90 @@ function renderInspect(sim) {
   $('#findBtn').onclick = () => { if (!sim.walkPlayerTo(Math.round(v.x), Math.round(v.y) + 1)) sim.walkPlayerTo(Math.round(v.x), Math.round(v.y)); };
 }
 
-function renderSettings() {
+// Add-on 43: one settings list, shown in the side tab during a game and from the start screen.
+function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
   const st = state.settings;
   const sim = state.sim;
-  const seg = (key, opts, label, note = '') => `<div class="setting"><span class="label">${label}</span><div class="seg" data-key="${key}">${opts.map(([v, l, dis]) => `<button data-v="${v}" class="${String(st[key]) === String(v) ? 'on' : ''}" ${dis ? 'disabled' : ''}>${l}</button>`).join('')}</div>${note ? `<div class="small muted">${note}</div>` : ''}</div>`;
-  $('#tab-settings').innerHTML =
+  const inGame = !!sim && !dialog;
+  const seg = (key, opts, label, note = '') => `<div class="setting" role="group" aria-label="${esc(label)}"><span class="label">${label}</span><div class="seg" data-key="${key}">${opts.map(([v, l, dis]) => `<button data-v="${v}" aria-pressed="${String(st[key]) === String(v)}" class="${String(st[key]) === String(v) ? 'on' : ''}" ${dis ? 'disabled' : ''}>${l}</button>`).join('')}</div>${note ? `<div class="small muted">${note}</div>` : ''}</div>`;
+  const head = (t) => `<h3 class="set-head">${t}</h3>`;
+  target.innerHTML =
+    head('Playing') +
+    seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], 'Game speed', 'Also - and = on the keyboard.') +
+    seg('textSize', [[1, 'Normal'], [1.25, 'Large'], [1.5, 'Largest']], 'Text size') +
+    seg('music', [[0, 'Off'], [0.4, 'Quiet'], [0.8, 'Normal']], 'Music', 'Changes with the time of day and during the meeting.') +
+    seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], 'Sound effects') +
+    seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], 'Villager voices', voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
+    head('Seeing and hearing') +
+    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], 'Look', 'All drawn by code, no image files.') +
+    seg('colors', [['default', 'Standard'], ['cb', 'Colour-blind safe'], ['contrast', 'High contrast']], 'Colours', 'Lanes also differ by shape: circle for fast, diamond for strong.') +
+    seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
+    seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
+    seg('announce', [['near', 'Lines near you'], ['talk', 'Only who you’re talking to'], ['off', 'Off']], 'Screen reader', 'What a screen reader reads out as villagers speak. L reads where you are; H lists every key.') +
+    (inGame ? head('Models') +
     seg('provider', [['demo', 'Demo (simulated)'], ['live', 'Live Fireworks', !state.live]], 'Models', state.live ? 'Live calls go through the Hamlet server, which holds your key.' : 'Live needs the Hamlet server running with FIREWORKS_API_KEY.') +
     seg('routing', [['auto', 'Nexus Auto'], ['two-lane', 'Two lanes'], ['fast-only', 'Fast only'], ['strong-only', 'Strong only']], 'Routing', 'Nexus Auto sends every call to model “auto” and shows which model served it.') +
     seg('effort', [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['max', 'Max']], 'Effort', 'Higher effort lowers the bar for the strong lane. Nexus has no documented API field for effort yet, so Hamlet’s own router applies it.') +
     seg('thinkRate', [['calm', 'Calm'], ['normal', 'Normal'], ['lively', 'Lively']], 'How often villagers think') +
-    seg('speed', [[1, '1×'], [2, '2×'], [4, '4×']], 'Game speed') +
     seg('budgetPerHourUsd', [[1, '$1/h'], [3, '$3/h'], [10, '$10/h']], 'Budget per hour', 'Above budget, the router raises the bar so fewer thoughts go strong.') +
     seg('sessionCapUsd', [[0.5, '$0.50'], [1, '$1'], [2, '$2']], 'Session spend cap', 'Live calls stop here; the server enforces its own cap too.') +
     seg('smallTalkCache', [[true, 'On'], [false, 'Off']], 'Small-talk cache', 'A villager may repeat a line of their own small talk once a day without a model call.') +
     seg('parallel', [['all', 'All 20 at once'], ['limited', 'Up to 12']], 'Thinking in parallel') +
-    (state.live ? '' : seg('demoFailures', [[true, 'Show now and then'], [false, 'Never']], 'Simulated failures', 'Demo only: about 1 call in 200 fails and the fallback model answers, so you can see the switch.')) +
-    seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
-    seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
-    seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
-    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], 'Look', 'All drawn by code, no image files.') +
-    seg('music', [[0, 'Off'], [0.4, 'Quiet'], [0.8, 'Normal']], 'Music', 'Changes with the time of day and during the meeting.') +
-    seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], 'Sound effects') +
-    seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], 'Villager voices', voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
+    (state.live ? '' : seg('demoFailures', [[true, 'Show now and then'], [false, 'Never']], 'Simulated failures', 'Demo only: about 1 call in 200 fails and the fallback model answers, so you can see the switch.')) : '') +
     (state.features?.analytics ? seg('shareStats', [[true, 'Share'], [false, 'Don’t share']], 'Anonymous play stats', 'How long games last, which endings people reach and where they stop. No names, nothing you type. Off if your browser asks sites not to track.') : '') +
-    `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>`;
-  $('#tab-settings').querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
+    `<div class="setting"><div class="row"><button id="resetPrefsBtn">Reset these settings</button><button id="keysBtn">Keyboard keys</button><button id="tutBtn">Show me how to play</button></div><div class="small muted">Your settings are kept in this browser for next time.</div></div>` +
+    (inGame ? `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>` : '');
+  target.querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
     const key = g.dataset.key;
     let v = b.dataset.v;
     if (v === 'true' || v === 'false') v = v === 'true';
     else if (!isNaN(+v) && key !== 'effort') v = +v;
     st[key] = v;
     if (sim) { sim.settings[key] = v; if (key === 'provider') sim.capReached = false; }
-    if (key === 'textSize') document.documentElement.style.setProperty('--fs', `${14 * v}px`);
+    if (key in PREFS) savePrefs(store, st);
+    applyLook();
     if (key === 'art' && sim) prerender(sim);
     if (key === 'music' || key === 'sfx') { sound.unlock(); sound.apply(); if (key === 'sfx') sound.play('blip'); }
     if (key === 'voices' && v === 'off') voices.stop();
-    document.body.classList.toggle('reduced', !!st.reducedMotion);
-    renderSettings();
+    renderSettings(target, { dialog });
+    target.querySelector(`.seg[data-key="${key}"] button.on`)?.focus?.();
   }));
-  $('#newGameBtn').onclick = () => { buildStart(); $('#startScreen').hidden = false; };
-  $('#saveBtn').onclick = () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); };
-  $('#loadBtn').onclick = () => loadGame();
-  if ($('#codeSaveBtn')) $('#codeSaveBtn').onclick = () => state.ops.saveToCode();
-  $('#fbBtn2').onclick = () => state.ops.openFeedback();
+  // The side tab comes first on the page, so $() finds its buttons; the dialog looks inside itself.
+  const on = (id, f) => { const b = dialog ? target.querySelector('#' + id) : $('#' + id); if (b) b.onclick = f; };
+  on('resetPrefsBtn', () => {
+    for (const k of Object.keys(PREFS)) if (k in DEFAULT_SETTINGS && k !== 'lang') { st[k] = DEFAULT_SETTINGS[k]; if (sim) sim.settings[k] = DEFAULT_SETTINGS[k]; }
+    savePrefs(store, st); applyLook(); if (sim) prerender(sim); sound.apply();
+    renderSettings(target, { dialog });
+    toast('Settings are back to how they started.');
+  });
+  on('keysBtn', () => showKeys());
+  on('tutBtn', () => { closeEditor(); if (state.sim && !state.sim.gameOver) state.tutorial.start(); else { state.wantTutorial = true; toast('The tutorial starts when you enter the village.'); } });
+  if (!inGame) return;
+  on('newGameBtn', () => { buildStart(); $('#startScreen').hidden = false; });
+  on('saveBtn', () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); });
+  on('loadBtn', () => loadGame());
+  if (state.features?.cloudSave) on('codeSaveBtn', () => state.ops.saveToCode());
+  on('fbBtn2', () => state.ops.openFeedback());
+}
+
+function openSettingsDialog() {
+  $('#editorTitle').textContent = 'Settings';
+  $('#editorActions').innerHTML = '<button id="setDone" class="primary">Done</button>';
+  $('#editor').hidden = false;
+  renderSettings($('#editorBody'), { dialog: true });
+  $('#setDone').onclick = closeEditor;
+  $('#editorClose').onclick = closeEditor;
+}
+function closeEditor() { $('#editor').hidden = true; }
+
+function showKeys() {
+  $('#editorTitle').textContent = 'Keyboard keys';
+  $('#editorBody').innerHTML = `<dl class="keys">${KEY_HELP.map(([k, d]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(d)}</dd>`).join('')}</dl>`;
+  $('#editorActions').innerHTML = '<button id="keysDone" class="primary">Done</button>';
+  $('#editor').hidden = false;
+  $('#keysDone').onclick = closeEditor;
+  $('#editorClose').onclick = closeEditor;
+  $('#keysDone').focus?.();
 }
 
 // ---------- talking ----------
@@ -776,10 +863,13 @@ function openTalk(v) {
   if (fq) acts.unshift(['give', `Give ${fq.good}`]);
   const word = questFor(sim, v, 'word');
   if (word) acts.unshift(['deliver', `Pass on ${sim.byId[word.giver].first}’s message`]);
-  $('#talkActions').innerHTML = acts.map(([a, l]) => `<button data-act="${a}">${esc(l)}</button>`).join('');
+  $('#talkActions').innerHTML = acts.map(([a, l], i) => `<button data-act="${a}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"` : ''}>${i < 9 ? `<span class="kn" aria-hidden="true">${i + 1}</span>` : ''}${esc(l)}</button>`).join('');
   $('#talkActions').querySelectorAll('button').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
   $('#talkSub').hidden = true;
   $('#talk').hidden = false;
+  state.tutorial.note('talk');
+  announce(`Talking to ${v.name}, ${v.role}. Press 1 to ${Math.min(9, acts.length)} to pick what to say, Esc to leave.`, true);
+  $('#talkActions').querySelector('button')?.focus?.({ preventScroll: true });
 }
 function closeTalk() { state.talkWith = null; $('#talk').hidden = true; listener?.stop(); }
 
@@ -848,8 +938,8 @@ function doAct(act, payload) {
   const sim = state.sim;
   const v = state.talkWith;
   const r = sim.playerAction(act, { villagerId: v.id, ...payload });
-  if (!r.ok) toast(r.why, 'warn');
-  else sound.play(act === 'gift' || act === 'buy' ? 'coin' : 'blip');
+  if (!r.ok) { toast(r.why, 'warn'); announce(r.why, true); }
+  else { sound.play(act === 'gift' || act === 'buy' ? 'coin' : 'blip'); state.tutorial.note('act', act); }
   $('#talkSub').hidden = true;
 }
 
@@ -914,10 +1004,14 @@ function wireInput() {
     const sim = state.sim;
     if (!sim) return;
     if (state.whatIf?.isOpen()) { if (e.code === 'Escape') state.whatIf.close(); return; }
+    if (e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return; // let the focused button take it
     if (keyMap[e.code]) { state.keys.add(keyMap[e.code]); e.preventDefault(); }
     if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
-    if (e.code === 'Escape') closeTalk();
+    if (e.code === 'Escape') { if (!$('#editor').hidden) closeEditor(); else closeTalk(); }
     if (e.code === 'KeyP') sim.paused = !sim.paused;
+    if (e.ctrlKey || e.metaKey || e.altKey || !$('#editor').hidden) return;
+    const a = keyAction(e.code, { talkOpen: !$('#talk').hidden });
+    if (a) { doKey(a); e.preventDefault(); }
   });
   addEventListener('keyup', (e) => { if (keyMap[e.code]) state.keys.delete(keyMap[e.code]); });
   addEventListener('blur', () => state.keys.clear());
@@ -944,12 +1038,48 @@ function wireInput() {
     const id = hitTimeline($('#timeline'), e.clientX, e.clientY);
     if (id != null) state.whatIf.open(id);
   });
-  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); });
+  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { setTab(b.dataset.tab); state.tutorial.note('tab', b.dataset.tab); } });
   $('#pauseBtn').onclick = () => { if (state.sim) state.sim.paused = !state.sim.paused; };
-  $('#speedBtn').onclick = () => { const s = state.sim; if (!s) return; s.settings.speed = s.settings.speed >= 4 ? 1 : s.settings.speed * 2; };
+  $('#speedBtn').onclick = () => { if (state.sim) setSpeed(nextSpeed(state.sim.settings.speed)); };
   $('#zoomBtn').onclick = () => { state.zoom = state.zoom === 'fit' ? 'follow' : 'fit'; };
   $('#talkClose').onclick = closeTalk;
   $('#talkHint').onclick = () => { const v = state.sim?.nearestVillager(2.5); if (v) openTalk(v); };
+}
+
+function setSpeed(v) {
+  const st = state.settings;
+  st.speed = v;
+  if (state.sim) state.sim.settings.speed = v;
+  savePrefs(store, st);
+  announce(`Speed ${v} times.`, true);
+}
+
+// Add-on 44: what each key in access.js asks for.
+function doKey(a) {
+  const sim = state.sim;
+  if (a.type === 'talkAction') { const b = $('#talkActions').querySelectorAll('button')[a.index]; b?.click(); }
+  else if (a.type === 'tab') { setTab(a.tab); state.tutorial.note('tab', a.tab); announce(`${a.tab} tab.`, true); }
+  else if (a.type === 'select') {
+    const order = selectionOrder(sim);
+    const i = order.indexOf(state.selected);
+    const v = order[((i < 0 ? (a.step > 0 ? -1 : 0) : i) + a.step + order.length) % order.length];
+    state.selected = v;
+    if (state.tab === 'inspect') refreshPanel(true);
+    const d = Math.round(Math.hypot(v.x - sim.player.x, v.y - sim.player.y));
+    announce(`${v.name}, ${v.role}, ${d} step${d === 1 ? "" : "s"} away. G to walk there.`, true);
+  } else if (a.type === 'walkToSelected') {
+    const v = state.selected;
+    if (!v) return announce('Pick a villager first with [ or ].', true);
+    sim.walkPlayerTo(Math.round(v.x), Math.round(v.y) + 1) || sim.walkPlayerTo(Math.round(v.x), Math.round(v.y));
+    announce(`Walking to ${v.first}.`, true);
+  } else if (a.type === 'describe') announce(describeScene(sim), true);
+  else if (a.type === 'replay') announce(lastHeard || 'Nobody has spoken near you yet.', true);
+  else if (a.type === 'zoom') state.zoom = state.zoom === 'fit' ? 'follow' : 'fit';
+  else if (a.type === 'help') showKeys();
+  else if (a.type === 'speed') {
+    const L = PREFS.speed, i = Math.max(0, L.indexOf(sim.settings.speed));
+    setSpeed(L[Math.max(0, Math.min(L.length - 1, i + a.step))]);
+  }
 }
 
 globalThis.__hamlet = state; // handy in the browser console

@@ -50,5 +50,8 @@ export const DEFAULT_SETTINGS = {
   music: 0.4, // add-on 20: 0 off, 0.4 quiet, 0.8 normal
   sfx: 0.5,
   voices: 'talk', // add-on 18: off | talk (who you're talking to) | near
+  colors: 'default', // add-on 44: default | cb (colour-blind safe) | contrast
+  announce: 'near', // add-on 44: what screen readers hear: near | talk | off
+  lang: 'en', // add-on 50: en | es
   shareStats: true, // add-on 36: anonymous play stats to the Hamlet server, if it collects them // demo only: about 1 call in 200 fails and falls back, so you can see it
 };

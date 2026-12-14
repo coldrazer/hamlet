@@ -13,6 +13,8 @@
 <meta name="theme-color" content="#17140f">
 </head>
 <body>
+<a class="skip" href="#view">Skip to the village</a>
+<div id="sr" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <header id="hud">
   <div class="brand">Hamlet</div>
   <div class="clock" id="clock">Day 1 · 11:15</div>
@@ -30,10 +32,10 @@
 
 <main id="layout">
   <section id="stage">
-    <canvas id="view" aria-label="The village of Hamlet"></canvas>
+    <canvas id="view" role="img" tabindex="0" aria-label="The village of Hamlet. Press H for keyboard keys."></canvas>
     <div id="meetingBar" hidden></div>
     <div id="toasts" aria-live="polite"></div>
-    <div id="talk" hidden>
+    <div id="talk" role="dialog" aria-labelledby="talkName" hidden>
       <div class="talk-head">
         <span id="talkFace" class="face"></span>
         <div><strong id="talkName"></strong> <span id="talkRole"></span></div>
@@ -44,29 +46,34 @@
       <div class="talk-sub" id="talkSub" hidden></div>
     </div>
     <button id="talkHint" hidden>Talk</button>
+    <div id="tutorial" role="region" aria-label="Tutorial" hidden>
+      <div class="tut-step" id="tutStep"></div>
+      <div id="tutText"></div>
+      <div class="row"><button id="tutNext" hidden>Next</button><button id="tutSkip">Skip tutorial</button></div>
+    </div>
     <div id="stick" hidden aria-label="Walk"><div id="stickKnob"></div></div>
     <canvas id="timeline" aria-label="Router timeline: the last minute of villager thoughts"></canvas>
   </section>
 
   <aside id="panel">
     <nav id="tabs" role="tablist">
-      <button data-tab="models" class="on">Models</button>
-      <button data-tab="router">Router</button>
-      <button data-tab="chronicle">Chronicle</button>
-      <button data-tab="talklog">Talk</button>
-      <button data-tab="inspect">Villager</button>
-      <button data-tab="village">Village</button>
-      <button data-tab="journal">Journal</button>
-      <button data-tab="settings">Settings</button>
+      <button role="tab" aria-controls="tab-models" data-tab="models" class="on">Models</button>
+      <button role="tab" aria-controls="tab-router" data-tab="router">Router</button>
+      <button role="tab" aria-controls="tab-chronicle" data-tab="chronicle">Chronicle</button>
+      <button role="tab" aria-controls="tab-talklog" data-tab="talklog">Talk</button>
+      <button role="tab" aria-controls="tab-inspect" data-tab="inspect">Villager</button>
+      <button role="tab" aria-controls="tab-village" data-tab="village">Village</button>
+      <button role="tab" aria-controls="tab-journal" data-tab="journal">Journal</button>
+      <button role="tab" aria-controls="tab-settings" data-tab="settings">Settings</button>
     </nav>
-    <div class="tab on" id="tab-models"></div>
-    <div class="tab" id="tab-router"></div>
-    <div class="tab" id="tab-chronicle"></div>
-    <div class="tab" id="tab-talklog"></div>
-    <div class="tab" id="tab-inspect"><p class="muted">Tap a villager to see what they think.</p></div>
-    <div class="tab" id="tab-village"></div>
-    <div class="tab" id="tab-journal"></div>
-    <div class="tab" id="tab-settings"></div>
+    <div class="tab on" role="tabpanel" id="tab-models"></div>
+    <div class="tab" role="tabpanel" id="tab-router"></div>
+    <div class="tab" role="tabpanel" id="tab-chronicle"></div>
+    <div class="tab" role="tabpanel" id="tab-talklog"></div>
+    <div class="tab" role="tabpanel" id="tab-inspect"><p class="muted">Tap a villager to see what they think.</p></div>
+    <div class="tab" role="tabpanel" id="tab-village"></div>
+    <div class="tab" role="tabpanel" id="tab-journal"></div>
+    <div class="tab" role="tabpanel" id="tab-settings"></div>
   </aside>
 </main>
 
@@ -82,7 +89,7 @@
       <label>Seed <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
     </div>
     <p class="muted small" id="modeNote"></p>
-    <div class="row start-actions"><button id="startBtn" class="primary">Enter the village</button><button id="continueBtn" hidden>Continue</button></div>
+    <div class="row start-actions"><button id="startBtn" class="primary">Enter the village</button><button id="continueBtn" hidden>Continue</button><button id="howBtn">How to play</button><button id="startSettingsBtn">Settings</button></div>
     <details class="start-more">
       <summary>Make it your own</summary>
       <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>

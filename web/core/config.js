@@ -46,7 +46,7 @@ export const DEFAULT_SETTINGS = {
   smallTalkCache: true, // a villager may reuse one of their own small-talk lines once a day, at no cost
   parallel: 'all', // 'all': up to 20 villagers think at once; 'limited': 12
   demoFailures: true,
-  art: 'pixel', // add-on 16: pixel | simple
+  art: 'pixel', // add-on 16: pixel | simple; PR 9: 3d (low-poly town, three.js loaded on demand)
   music: 0.4, // add-on 20: 0 off, 0.4 quiet, 0.8 normal
   sfx: 0.5,
   voices: 'talk', // add-on 18: off | talk (who you're talking to) | near

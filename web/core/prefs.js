@@ -5,7 +5,7 @@ export const PREFS = {
   textSize: [1, 1.25, 1.5],
   reducedMotion: [false, true],
   showMarkers: [true, false],
-  art: ['pixel', 'simple'],
+  art: ['pixel', 'simple', '3d'],
   music: [0, 0.4, 0.8],
   sfx: [0, 0.5, 1],
   voices: ['off', 'talk', 'near'],

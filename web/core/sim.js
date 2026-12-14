@@ -1,6 +1,6 @@
 // The village simulation. No DOM here: the browser and the headless tests
 // both drive it with step(dt).
-import { makeRng } from './rng.js';
+import { makeRng, hashStr } from './rng.js';
 import { buildWorld, findPath, nearbyFree } from './world.js';
 import { CAST, PEDDLER, BONDS, GRUDGES, makeVillager, scheduledPlace } from './villagers.js';
 import { route } from './router.js';
@@ -44,6 +44,9 @@ export class Sim {
     this.chronicleLog = [];
     this.talkLog = [];
     this.routerLog = [];
+    this.talkCache = new Map(); // small-talk lines a villager may reuse within the day
+    this.burstSeq = 0;
+    this.bursts = {}; // id -> { started, total, done, tokens, maxMs, sumMs, cost }
     this.rumors = new Map();
     this.rumorSeq = 0;
     this.routeSeq = 0;
@@ -220,7 +223,7 @@ export class Sim {
     if (this.meeting.phase !== 'voting') {
       for (const v of this.villagers) {
         if (v.busy || this.clock < v.nextThink) continue;
-        if (this.inFlight >= 12) { v.nextThink = this.clock + 0.5; continue; }
+        if (this.inFlight >= (this.settings.parallel === 'all' ? 20 : 12)) { v.nextThink = this.clock + 0.5; continue; }
         this.think(v);
       }
     }
@@ -408,7 +411,35 @@ export class Sim {
     plan = plan || chooseIntent(this, v);
     if ((plan.intent === 'confront' || plan.intent === 'plot') && !plan.forced && !this.canPlot(v)) plan = { intent: 'small_talk', target: plan.target };
     const req = buildRequest(this, v, plan, extra);
+    if (extra.burst) req.burst = extra.burst;
+    if (this.settings.smallTalkCache && (req.intent === 'small_talk' || req.intent === 'muse') && !req.act && !req.involvesPlayer && !req.burst) {
+      const mood = v.mood > 0.3 ? 'up' : v.mood < -0.3 ? 'down' : 'even';
+      req.cacheKey = `${v.id}|${req.intent}|${req.target || ''}|${mood}|${this.day()}`;
+      const hit = this.talkCache.get(req.cacheKey);
+      if (hit && hit.uses < 1) { hit.uses++; return this.serveCached(v, req, hit); }
+    }
     this.dispatch(v, req);
+  }
+
+  // A cached small-talk line: same lane bookkeeping, no model call.
+  serveCached(v, req, hit) {
+    v.busy = true;
+    v.thinking = 'fast';
+    const entry = { id: ++this.routeSeq, t: this.clock, req, at: this.stamp(), villager: v.id, name: v.first, intent: req.intent, lane: 'fast', score: 0, threshold: 0, bump: 0, parts: [['cached', 0]], reason: 'reused from the small-talk cache', model: 'cache', cached: true };
+    this.routerLog.push(entry);
+    if (this.routerLog.length > 300) this.routerLog.shift();
+    const res = { text: hit.text, servedModel: 'cache', latencyMs: 4, usage: {}, costUsd: 0, simulated: true, cached: true, wouldCost: hit.cost };
+    this.pending.push({ due: this.clock + 0.004, v, req, r: { lane: 'fast', score: 0, threshold: 0 }, res, entry });
+  }
+
+  // Everyone thinks at once: shows how many replies land in the time one strong reply takes.
+  burst() {
+    const id = ++this.burstSeq;
+    const who = this.villagers.filter((v) => !v.busy && !v.away);
+    if (!who.length) return null;
+    this.bursts[id] = { id, started: this.clock, total: who.length, done: 0, tokens: 0, maxMs: 0, sumMs: 0, cost: 0 };
+    for (const v of who) this.think(v, { intent: 'small_talk', forced: true }, { burst: id });
+    return this.bursts[id];
   }
 
   dispatch(v, req) {
@@ -439,6 +470,13 @@ export class Sim {
         });
     } else {
       const res = this.demo.completeSync(req, r);
+      // Demo only: now and then a model "fails" and the server's fallback answers, so the switch is visible.
+      if (this.settings.demoFailures && hashStr(`${this.seed}:${entry.id}`) % 1000 < 5) {
+        res.fallbackFrom = res.servedModel;
+        res.fallbackReason = 'timed out';
+        res.servedModel = this.config.models?.fallback || 'glm-5p3-flash';
+        res.latencyMs += 1500;
+      }
       this.pending.push({ due: this.clock + res.latencyMs / 1000, v, req, r, res, entry });
     }
   }
@@ -456,8 +494,17 @@ export class Sim {
   }
 
   finish(v, req, r, res, entry) {
-    const rec = this.metrics.record({ at: this.clock, villager: v.id, intent: req.intent, lane: r.lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated, escalated: req.escalated, score: r.score, threshold: r.threshold });
-    Object.assign(entry, { served: res.servedModel, latencyMs: res.latencyMs, cost: rec.cost, done: true, simulated: res.simulated, fallback: !!res.fallback });
+    const rec = res.cached
+      ? this.metrics.recordCached({ at: this.clock, villager: v.id, intent: req.intent, lane: 'fast', latencyMs: res.latencyMs, wouldCost: res.wouldCost })
+      : this.metrics.record({ at: this.clock, villager: v.id, intent: req.intent, lane: r.lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated, escalated: req.escalated, score: r.score, threshold: r.threshold, fallbackFrom: res.fallbackFrom });
+    Object.assign(entry, { served: res.servedModel, latencyMs: res.latencyMs, cost: rec.cost, done: true, simulated: res.simulated, fallback: !!res.fallback, tps: rec.tps || 0, fallbackFrom: res.fallbackFrom || null, fallbackReason: res.fallbackReason || null });
+    if (res.fallbackFrom) this.emit('fallback', { name: v.first, from: String(res.fallbackFrom).split('/').pop(), to: String(res.servedModel).split('/').pop(), reason: res.fallbackReason || 'failed', ms: res.latencyMs });
+    if (req.cacheKey && !res.cached && !this.talkCache.has(req.cacheKey)) this.talkCache.set(req.cacheKey, { text: res.text, cost: rec.cost, uses: 0 });
+    if (req.burst && this.bursts[req.burst]) {
+      const b = this.bursts[req.burst];
+      b.done++; b.tokens += res.usage?.completion_tokens || 0; b.maxMs = Math.max(b.maxMs, res.latencyMs); b.sumMs += res.latencyMs; b.cost += rec.cost;
+      if (b.done === b.total) this.emit('burst', b);
+    }
     v.stats.calls++;
     v.stats.cost += rec.cost;
     v.stats.tokens += (res.usage.prompt_tokens || 0) + (res.usage.completion_tokens || 0);
@@ -465,6 +512,10 @@ export class Sim {
     v.stats.lastLatency = res.latencyMs;
     v.stats.lastLane = r.lane;
     v.stats.lastIntent = req.intent;
+    v.stats.lastTps = rec.tps || 0;
+    v.stats.msSum = (v.stats.msSum || 0) + (res.cached ? 0 : res.latencyMs);
+    v.stats.modelCalls = (v.stats.modelCalls || 0) + (res.cached ? 0 : 1);
+    if (res.cached) v.stats.cacheHits = (v.stats.cacheHits || 0) + 1;
     this.emit('thought', entry);
     if (this.gameOver) { v.busy = false; return; }
 

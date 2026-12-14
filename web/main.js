@@ -10,10 +10,12 @@ import { drawTimeline, hitTimeline } from './ui/timeline.js';
 import { createWhatIf } from './ui/whatif.js';
 import { wireRecap } from './ui/recap.js';
 import { wireStick, wireInstall } from './ui/touch.js';
+import { nexusReport, reportHtml, downloadJson } from './ui/nexus.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const usd = (x) => (x < 0.01 ? '$' + x.toFixed(4) : '$' + x.toFixed(3));
+const tps = (x) => (x ? Math.round(x) + ' tok/s' : '-');
 const ms = (x) => (x >= 1000 ? (x / 1000).toFixed(1) + 's' : Math.round(x) + 'ms');
 const INTENT_LABEL = { reflect: 'thinking about you', muse: 'thinking', small_talk: 'small talk', gossip: 'gossip', trade: 'trading', react_player: 'answering you', confront: 'confronting', plot: 'plot turn', vote: 'voting' };
 
@@ -96,6 +98,17 @@ function startGame() {
   sim.on('offer', (o) => showOffer(o));
   sim.on('gameover', (g) => setTimeout(() => showEnd(g), 1200));
   sim.on('day', (d) => toast(`Day ${d} begins.`));
+  let lastFallbackToast = -99;
+  sim.on('fallback', (f) => {
+    if (sim.clock - lastFallbackToast < 20) return;
+    lastFallbackToast = sim.clock;
+    toast(`${f.from} ${f.reason} on ${f.name}'s thought, so the fallback ${f.to} answered (${ms(f.ms)} in all).`, 'warn');
+  });
+  sim.on('burst', (b) => {
+    const note = `${b.total} replies landed in ${ms(b.maxMs)}. One at a time they'd take ${ms(b.sumMs)}. ${b.tokens} tokens, ${Math.round(b.tokens / Math.max(0.001, b.maxMs / 1000))} tok/s across the village, ${usd(b.cost)}.`;
+    if (document.querySelector('#burstNote')) $('#burstNote').textContent = note;
+    toast(note);
+  });
   sim.on('reflect', (r) => { if (state.selected?.first === r.who && state.tab === 'inspect') refreshPanel(true); });
   sim.on('meeting', () => toast('The meeting has begun. Watch the votes come in.'));
   $('#errandName').textContent = `Errand: ${sim.errand.title}`;
@@ -379,32 +392,77 @@ function refreshPanel(force) {
   if (t === 'models') renderModels(sim);
   else if (t === 'router') renderRouter(sim);
   else if (t === 'chronicle') renderList('#tab-chronicle', sim.chronicleLog.slice(-80).reverse().map((e) => `<li class="${e.kind}"><span class="at">${e.at}</span>${esc(e.text)}</li>`));
-  else if (t === 'talklog') renderList('#tab-talklog', sim.talkLog.slice(-80).reverse().map((l) => `<li><span class="at">${l.at}</span>${l.lane ? `<span class="lane ${l.lane}"></span> ` : ''}<b>${esc(l.who)}</b>${l.to ? ' → ' + esc(l.to) : ''}: ${esc(l.text)}</li>`));
+  else if (t === 'talklog') renderList('#tab-talklog', sim.talkLog.slice(-80).reverse().map((l) => `<li><span class="at">${l.at}</span>${l.lane ? `<span class="lane ${l.lane}"></span> ` : ''}<b>${esc(l.who)}</b>${l.to ? ' → ' + esc(l.to) : ''}: ${esc(l.text)}${l.model && l.model !== '-' ? ` <span class="badge ${l.lane || ''}">${esc(l.model)}</span>` : ''}</li>`));
   else if (t === 'inspect') renderInspect(sim);
 }
 
 function renderList(sel, items) { $(sel).innerHTML = `<ul class="log">${items.join('') || '<li class="muted">Nothing yet.</li>'}</ul>`; }
 
+function modelsShell(sim) {
+  const tab = $('#tab-models');
+  if (state.modelsShellFor === sim) return;
+  state.modelsShellFor = sim;
+  tab.innerHTML = `
+    <div class="budget">
+      <label for="budgetRange"><b>Budget</b> <span id="budgetVal"></span> an hour</label>
+      <input type="range" id="budgetRange" min="0.25" max="10" step="0.25">
+      <div class="small muted" id="budgetNote"></div>
+    </div>
+    <div class="row burst-row"><button id="burstBtn" title="Every villager thinks at the same moment">Everyone think now</button><span class="small muted" id="burstNote">Twenty calls at once: see how long the whole village takes.</span></div>
+    <div id="modelsBody"></div>`;
+  const range = $('#budgetRange');
+  range.value = sim.settings.budgetPerHourUsd;
+  range.oninput = () => { sim.settings.budgetPerHourUsd = +range.value; state.settings.budgetPerHourUsd = +range.value; refreshBudget(sim); };
+  $('#burstBtn').onclick = () => {
+    const b = sim.burst();
+    $('#burstNote').textContent = b ? `${b.total} villagers asked at once…` : 'Everyone is already thinking. Try again in a moment.';
+  };
+}
+
+function refreshBudget(sim) {
+  const perHour = sim.metrics.perHour(sim.clock);
+  const last = sim.routerLog[sim.routerLog.length - 1];
+  $('#budgetVal').textContent = '$' + (+sim.settings.budgetPerHourUsd).toFixed(2);
+  const bump = last?.bump || 0;
+  $('#budgetNote').textContent = `Spending at $${perHour.toFixed(2)}/h right now${sim.settings.provider === 'live' ? '' : ' (simulated)'}. ${bump > 0 ? `Over budget, so the router raised the strong-lane bar by +${bump.toFixed(2)}.` : 'Under budget, so the bar sits where effort puts it.'}`;
+}
+
 function renderModels(sim) {
+  modelsShell(sim);
+  refreshBudget(sim);
   const s = sim.metrics.summary();
   const saved = s.strongOnlyCost > 0 ? 1 - s.cost / s.strongOnlyCost : 0;
   const rows = sim.villagers.map((v) => {
     const lane = v.thinking ? `<span class="lane ${v.thinking} busy"></span>` : v.stats.lastLane ? `<span class="lane ${v.stats.lastLane}"></span>` : '<span class="lane idle"></span>';
-    return `<tr data-id="${v.id}" class="${v === state.selected ? 'sel' : ''}"><td>${lane}</td><td>${esc(v.first)}</td><td>${INTENT_LABEL[v.stats.lastIntent] || '-'}</td><td>${esc(v.stats.lastModel)}</td><td class="num">${v.stats.lastLatency ? ms(v.stats.lastLatency) : '-'}</td><td class="num">${usd(v.stats.cost)}</td></tr>`;
+    return `<tr data-id="${v.id}" class="${v === state.selected ? 'sel' : ''}"><td>${lane}</td><td>${esc(v.first)}</td><td>${INTENT_LABEL[v.stats.lastIntent] || '-'}</td><td>${esc(v.stats.lastModel)}</td><td class="num">${v.stats.lastLatency ? ms(v.stats.lastLatency) : '-'}</td><td class="num">${v.stats.lastTps ? Math.round(v.stats.lastTps) : '-'}</td><td class="num">${usd(v.stats.cost)}</td></tr>`;
   }).join('');
-  $('#tab-models').innerHTML = `
+  const people = sim.villagers.filter((v) => v.stats.modelCalls > 2);
+  const per = (v) => v.stats.cost / v.stats.modelCalls;
+  const avgMs = (v) => v.stats.msSum / v.stats.modelCalls;
+  const cheap = people.slice().sort((a, b) => per(a) - per(b)).slice(0, 3);
+  const quick = people.slice().sort((a, b) => avgMs(a) - avgMs(b)).slice(0, 3);
+  const dear = people.slice().sort((a, b) => per(b) - per(a)).slice(0, 3);
+  const board = people.length ? `<h3>Leaderboard</h3><div class="board">
+      <div><div class="k">Cheapest per thought</div>${cheap.map((v) => `<div>${esc(v.first)} <span class="muted">${usd(per(v))}</span></div>`).join('')}</div>
+      <div><div class="k">Fastest on average</div>${quick.map((v) => `<div>${esc(v.first)} <span class="muted">${ms(avgMs(v))}</span></div>`).join('')}</div>
+      <div><div class="k">Priciest per thought</div>${dear.map((v) => `<div>${esc(v.first)} <span class="muted">${usd(per(v))}</span></div>`).join('')}</div></div>` : '';
+  $('#modelsBody').innerHTML = `
     <div class="stats">
       <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
-      <div class="stat"><div class="k">Spend${sim.settings.provider === 'live' ? '' : ' (simulated)'}</div><div class="v">${usd(s.cost)}</div></div>
+      <div class="stat"><div class="k">Spend${sim.settings.provider === 'live' ? '' : ' (simulated)'}</div><div class="v">${usd(s.cost + s.extraCost)}</div></div>
       <div class="stat"><div class="k">All on strong would be</div><div class="v">${usd(s.strongOnlyCost)}</div></div>
       <div class="stat"><div class="k"><span class="lane fast"></span> Fast avg</div><div class="v">${ms(s.fastAvgMs)}</div></div>
       <div class="stat"><div class="k"><span class="lane strong"></span> Strong avg</div><div class="v">${ms(s.strongAvgMs)}</div></div>
       <div class="stat"><div class="k">Escalated</div><div class="v">${s.escalated}</div></div>
+      <div class="stat"><div class="k">Fast speed</div><div class="v">${tps(s.fastTps)}</div></div>
+      <div class="stat"><div class="k">Strong speed</div><div class="v">${tps(s.strongTps)}</div></div>
+      <div class="stat"><div class="k">Cache · fallbacks</div><div class="v">${s.cached} · ${s.fallbacks}</div></div>
     </div>
-    <div class="small muted">${s.fast} fast · ${s.strong} strong · routing saved ${(saved * 100).toFixed(0)}% · effort ${sim.settings.effort} · ${routingLabel(sim.settings.routing)}</div>
+    <div class="small muted">${s.fast} fast · ${s.strong} strong · routing saved ${(saved * 100).toFixed(0)}% · cache saved ${usd(s.cacheSaved)} · effort ${sim.settings.effort} · ${routingLabel(sim.settings.routing)}. Speed is output tokens over the whole call, waiting included.</div>
     <div class="bar"><i style="width:${(s.fastShare * 100).toFixed(1)}%"></i></div>
-    <table><thead><tr><th></th><th>Villager</th><th>Doing</th><th>Model</th><th class="num">Took</th><th class="num">Cost</th></tr></thead><tbody>${rows}</tbody></table>`;
-  $('#tab-models').querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => { state.selected = sim.byId[tr.dataset.id]; setTab('inspect'); });
+    <table><thead><tr><th></th><th>Villager</th><th>Doing</th><th>Model</th><th class="num">Took</th><th class="num">tok/s</th><th class="num">Cost</th></tr></thead><tbody>${rows}</tbody></table>
+    ${board}`;
+  $('#modelsBody').querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => { state.selected = sim.byId[tr.dataset.id]; setTab('inspect'); });
 }
 
 function routingLabel(r) { return { auto: 'Nexus Auto', 'two-lane': 'two lanes', 'fast-only': 'fast only', 'strong-only': 'strong only' }[r] || r; }
@@ -412,8 +470,8 @@ function routingLabel(r) { return { auto: 'Nexus Auto', 'two-lane': 'two lanes',
 function renderRouter(sim) {
   const items = sim.routerLog.slice(-60).reverse().map((e) => {
     const verdict = `${e.score.toFixed(2)} ${e.score >= e.threshold ? '≥' : '<'} ${e.threshold.toFixed(2)}`;
-    const after = e.done ? ` · ${esc(String(e.served || '').split('/').pop())} · ${ms(e.latencyMs)} · ${usd(e.cost)}${e.simulated ? '' : ' live'}` : ' · thinking…';
-    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}${e.done ? `<button class="wi" data-wi="${e.id}">What if?</button>` : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
+    const after = e.done ? ` · ${esc(String(e.served || '').split('/').pop())} · ${ms(e.latencyMs)}${e.tps ? ' · ' + tps(e.tps) : ''} · ${usd(e.cost)}${e.simulated ? '' : ' live'}` : ' · thinking…';
+    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}${e.cached ? '<span class="tag">cache</span>' : ''}${e.fallbackFrom ? `<span class="tag bad">fell back from ${esc(String(e.fallbackFrom).split('/').pop())}</span>` : ''}${e.done && !e.cached ? `<button class="wi" data-wi="${e.id}">What if?</button>` : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
   });
   $('#tab-router').innerHTML = `<p class="small muted">Each thought gets an importance score. At effort ${sim.settings.effort} the bar is ${(0.78 - 0.5 * { low: 0.1, normal: 0.45, high: 0.75, max: 1 }[sim.settings.effort]).toFixed(2)}: below it goes fast, at or above goes strong. Fast replies that reach for a plot action get asked again on the strong lane. Tap What if? to hear the other lane answer the same moment.</p><ul class="log">${items.join('')}</ul>`;
   $('#tab-router').querySelectorAll('[data-wi]').forEach((b) => b.onclick = () => state.whatIf.open(+b.dataset.wi));
@@ -455,6 +513,9 @@ function renderSettings() {
     seg('speed', [[1, '1×'], [2, '2×'], [4, '4×']], 'Game speed') +
     seg('budgetPerHourUsd', [[1, '$1/h'], [3, '$3/h'], [10, '$10/h']], 'Budget per hour', 'Above budget, the router raises the bar so fewer thoughts go strong.') +
     seg('sessionCapUsd', [[0.5, '$0.50'], [1, '$1'], [2, '$2']], 'Session spend cap', 'Live calls stop here; the server enforces its own cap too.') +
+    seg('smallTalkCache', [[true, 'On'], [false, 'Off']], 'Small-talk cache', 'A villager may repeat a line of their own small talk once a day without a model call.') +
+    seg('parallel', [['all', 'All 20 at once'], ['limited', 'Up to 12']], 'Thinking in parallel') +
+    (state.live ? '' : seg('demoFailures', [[true, 'Show now and then'], [false, 'Never']], 'Simulated failures', 'Demo only: about 1 call in 200 fails and the fallback model answers, so you can see the switch.')) +
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
     seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
@@ -563,6 +624,9 @@ function showEnd(g) {
     <div class="stat"><div class="k">All strong</div><div class="v">${usd(s.strongOnlyCost)}</div></div>
     <div class="stat"><div class="k">Fast / strong avg</div><div class="v">${ms(s.fastAvgMs)} / ${ms(s.strongAvgMs)}</div></div></div>
     <p class="small muted">${sim.settings.provider === 'live' ? `${s.live} live calls, ${s.simulated} simulated.` : 'Demo mode: models and costs were simulated.'}</p>`;
+  const rep = nexusReport(sim);
+  $('#endReport').innerHTML = reportHtml(rep, { esc, usd });
+  $('#reportDownload').onclick = () => downloadJson(rep, `hamlet-nexus-report-${rep.seed}.json`);
   try { state.recap.show(g); } catch (err) { console.warn('recap card', err); }
   $('#endScreen').hidden = false;
 }

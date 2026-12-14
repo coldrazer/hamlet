@@ -257,6 +257,8 @@ export class LiveProvider {
       usage: data.usage || {},
       costUsd: data.costUsd,
       spend: data.spend,
+      fallbackFrom: data.fallbackFrom || null,
+      fallbackReason: data.fallbackReason || null,
       simulated: false,
     };
   }

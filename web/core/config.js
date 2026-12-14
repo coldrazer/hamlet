@@ -6,6 +6,8 @@ export const DEFAULT_CONFIG = {
     auto: 'auto',
     fast: 'accounts/fireworks/models/glm-5p3-flash',
     strong: 'accounts/fireworks/models/glm-5p3',
+    // If a call fails upstream, the server asks this model once instead and says so.
+    fallback: 'accounts/fireworks/models/glm-5p3-flash',
   },
   lanes: {
     fast: { maxTokens: 120, temperature: 0.8 },
@@ -37,4 +39,7 @@ export const DEFAULT_SETTINGS = {
   showMarkers: true,
   reducedMotion: false,
   textSize: 1,
+  smallTalkCache: true, // a villager may reuse one of their own small-talk lines once a day, at no cost
+  parallel: 'all', // 'all': up to 20 villagers think at once; 'limited': 12
+  demoFailures: true, // demo only: about 1 call in 200 fails and falls back, so you can see it
 };

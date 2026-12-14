@@ -212,3 +212,22 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 body.reduced *, body.reduced *::before, body.reduced *::after { transition: none !important; animation: none !important; }
 body.contrast { --bg: #000; --panel: #000; --panel2: #1a1a1a; --ink: #fff; --muted: #e6e6e6; --line: #fff; --accent: #ffd400; }
 body.contrast button { border-color: #fff; }
+
+/* Add-ons 47-50: daily village, spectator, two players, languages */
+label.check { display: inline-flex; align-items: center; gap: 6px; }
+#dailyBox { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+#dailyBox h3 { margin: 0 0 6px; } #dailyBox h4 { margin: 10px 0 4px; }
+ol.board { margin: 0; padding-left: 22px; } ol.board li span { color: var(--accent); font-variant-numeric: tabular-nums; }
+#overlay { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; padding: 8px 12px; background: linear-gradient(transparent, rgba(10,8,6,.92) 28%); pointer-events: none; font-size: 1.05em; }
+#overlay .ov-top { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+#overlay .ov-mode { color: var(--accent); font-weight: 700; } #overlay .ov-focus { color: var(--muted); }
+#overlay .ov-stats { display: flex; gap: 16px; flex-wrap: wrap; margin: 4px 0; font-variant-numeric: tabular-nums; }
+#overlay .ov-stats i { color: var(--muted); font-style: normal; font-size: .85em; margin-right: 3px; }
+#overlay .ov-talk { list-style: none; margin: 0; padding: 0; } #overlay .ov-talk li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.spectator #layout { grid-template-columns: 1fr; }
+body.spectator #panel, body.spectator .hud-buttons, body.spectator #talkHint, body.spectator #stick, body.spectator #tutorial, body.spectator #timeline, body.spectator #meters { display: none !important; }
+body.spectator #stage { height: calc(100dvh - 49px); }
+/* &chroma=1: only the numbers strip, on green, to key over your own stream layout */
+body.chroma, body.chroma #stage, body.chroma #hud { background: #00b140 !important; }
+body.chroma #view { visibility: hidden; }
+body.chroma #overlay { background: none; text-shadow: 0 1px 2px #000, 0 0 6px #000; }

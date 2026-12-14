@@ -11,6 +11,8 @@ import { createLog } from './log.js';
 import { createLimiter } from './limits.js';
 import { createStats, cleanEvent } from './stats.js';
 import { createSaveStore, CODE_RE } from './saves.js';
+import { createDailyBoard } from './daily.js';
+import { utcDate } from '../web/core/daily.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const webDir = join(root, 'web');
@@ -26,10 +28,11 @@ export function createApp({
   const limiter = createLimiter({ now });
   const stats = createStats();
   const saves = createSaveStore({ dir: dataDir ? join(dataDir, 'saves') : null, now });
+  const daily = createDailyBoard({ dir: dataDir ? join(dataDir, 'daily') : null, now });
   const salt = randomBytes(16).toString('hex'); // visitor ids change on each restart
   const adminHash = adminToken && adminToken.length >= 16 ? createHash('sha256').update(adminToken).digest() : null;
   const startedAt = now();
-  const features = { feedback: true, analytics: true, cloudSave: true, logs: true };
+  const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true };
 
   function visitorOf(req) {
     const fwd = trustProxy ? String(req.headers['fly-client-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
@@ -123,6 +126,19 @@ export function createApp({
       if (!CODE_RE.test(code)) return send(res, 400, { error: 'That doesn’t look like a save code' });
       const save = await saves.get(code);
       return save ? send(res, 200, { save }) : send(res, 404, { error: 'No save with that code (they last 30 days)' });
+    }
+    // Add-on 47: the daily village's leaderboard.
+    if (p === '/api/daily' && req.method === 'GET') {
+      if (!limiter.hit('dget:' + visitor, 120, 3600_000)) return send(res, 429, { error: 'Too many' });
+      const date = url.searchParams.get('date') || utcDate(now());
+      return send(res, 200, { date, top: await daily.top(date) });
+    }
+    if (p === '/api/daily' && req.method === 'POST') {
+      if (!limiter.hit('dpost:' + visitor, 10, 86_400_000)) return send(res, 429, { error: 'That’s enough scores for today' });
+      const r = await readJson(req, 1_000);
+      if (!r.body) return send(res, 400, { error: 'Bad score' });
+      const out = await daily.submit(r.body, visitor).catch((e) => { log.error('daily', e); return { ok: false, why: 'Couldn’t store the score' }; });
+      return send(res, out.ok ? 200 : 400, out.ok ? { rank: out.rank, kept: !!out.kept } : { error: out.why });
     }
     // Add-on 34: admin page and its API. Off unless ADMIN_TOKEN is set (16+ characters).
     if (p === '/admin' || p.startsWith('/api/admin/')) {

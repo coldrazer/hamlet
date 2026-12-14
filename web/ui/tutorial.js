@@ -7,6 +7,8 @@ export const STEPS = [
   { id: 'timeline', text: 'The strip under the map is the router timeline. Tap a dot to see what the other lane would have said.', done: (c) => c.whatIf >= 1, skippable: true },
   { id: 'errand', text: 'Your errand is at the top. Win the Day 3 vote: ask for support, give gifts and spread news. Open the Journal to see your clues.', done: (c) => c.tabs.has('journal') || (c.acts.plead || 0) >= 1 },
 ];
+import { t } from '../core/i18n.js';
+
 export const FINISHED = 'That’s the basics. The village keeps thinking whether you watch or not. Good luck.';
 
 export function emptyProgress() { return { moved: 0, talked: 0, acts: {}, tabs: new Set(), whatIf: 0 }; }
@@ -27,7 +29,7 @@ export function advance(i, c) {
   return i;
 }
 
-export function createTutorial({ $, store, onChange }) {
+export function createTutorial({ $, store, onChange, getLang = () => 'en' }) {
   let on = false, i = 0, c = emptyProgress();
   const box = () => $('#tutorial');
   const render = () => {
@@ -36,9 +38,13 @@ export function createTutorial({ $, store, onChange }) {
     b.hidden = !on;
     if (!on) return;
     const end = i >= STEPS.length;
-    $('#tutText').textContent = end ? FINISHED : STEPS[i].text;
-    $('#tutStep').textContent = end ? 'Done' : `Step ${i + 1} of ${STEPS.length}`;
-    $('#tutSkip').textContent = end ? 'Close' : 'Skip tutorial';
+    const lang = getLang();
+    // Add-on 50: Spanish texts come from i18n; English stays in STEPS above.
+    const say = (key, en, vars) => (lang === 'en' ? en : t(key, lang, vars));
+    $('#tutText').textContent = end ? say('tut.finished', FINISHED) : say('tut.' + STEPS[i].id, STEPS[i].text);
+    $('#tutStep').textContent = end ? t('tut.done', lang) : t('tut.step', lang, { n: i + 1, total: STEPS.length });
+    $('#tutSkip').textContent = end ? t('tut.close', lang) : t('tut.skip', lang);
+    $('#tutNext').textContent = t('tut.next', lang);
     $('#tutNext').hidden = end || !STEPS[i].skippable;
     onChange?.(end ? 'done' : STEPS[i].id);
   };

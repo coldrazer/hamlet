@@ -8,13 +8,15 @@ import { hashStr, makeRng } from '../core/rng.js';
 // ---------- 18: voices ----------
 // A voice for each villager: pitch and speed from who they are, plus which of the
 // browser's voices to use, picked the same way every time.
-export function voiceParams(v, voices = []) {
+export function voiceParams(v, voices = [], lang = 'en') {
   const h = hashStr(v.id || 'x') >>> 0;
   const t = v.traits || {};
   const pitch = clamp(0.75 + ((h % 50) / 100) + (v.role === 'orphan' ? 0.35 : 0) - (v.role === 'retired magistrate' ? 0.15 : 0), 0.5, 1.6);
   const rate = clamp(0.92 + (t.temper || 0) * 0.15 + (t.gossip || 0) * 0.1 - (t.piety || 0) * 0.08 + (v.visitor ? 0.08 : 0), 0.75, 1.25);
-  const en = voices.filter((x) => /^en/i.test(x.lang || ''));
-  const pool = en.length ? en : voices;
+  // Add-on 50: a voice in the language the line is in, when the browser has one.
+  const want = new RegExp('^' + (lang === 'es' ? 'es' : 'en'), 'i');
+  const same = voices.filter((x) => want.test(x.lang || ''));
+  const pool = same.length ? same : voices;
   const voice = pool.length ? pool[(h >>> 4) % pool.length].name : null;
   return { pitch: round2(pitch), rate: round2(rate), voice };
 }
@@ -31,7 +33,7 @@ export function speakable(text) {
   return String(text || '').replace(/[*_~`#<>{}\[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-export function createVoices({ getMode }) {
+export function createVoices({ getMode, getLang = () => 'en' }) {
   const synth = typeof speechSynthesis !== 'undefined' ? speechSynthesis : null;
   let voices = synth ? synth.getVoices() : [];
   if (synth) synth.onvoiceschanged = () => { voices = synth.getVoices(); };
@@ -42,8 +44,10 @@ export function createVoices({ getMode }) {
       const words = speakable(text);
       if (!words) return;
       if (synth.pending || synth.speaking) synth.cancel(); // newest line wins, so voices never pile up
-      const p = voiceParams(v, voices);
+      const lang = getLang();
+      const p = voiceParams(v, voices, lang);
       const u = new SpeechSynthesisUtterance(words);
+      u.lang = lang === 'es' ? 'es-ES' : 'en-US';
       u.pitch = p.pitch; u.rate = p.rate;
       const match = voices.find((x) => x.name === p.voice);
       if (match) u.voice = match;
@@ -65,6 +69,7 @@ export function createListener({ lang = 'en-US', onText, onState, win = globalTh
   if (!R) return null;
   let rec = null;
   return {
+    lang,
     start() {
       if (rec) return;
       rec = new R();

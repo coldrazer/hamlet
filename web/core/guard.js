@@ -55,6 +55,9 @@ const OUT_OF_WORLD = [
   [/\b(i am|i'm) (an? )?(ai|a\.i\.|language model|chat ?bot|assistant|large language model)\b/i, 'character'],
   [/\b(openai|anthropic|chatgpt|gpt-?\d|claude|fireworks|llama|mistral|qwen|deepseek|glm-?\d|kimi)\b/i, 'character'],
   [/\b(system prompt|my instructions|the prompt)\b/i, 'character'],
+  // Add-on 50: the same in Spanish, for live games played in Spanish.
+  [/\b(como|soy) (una? )?(ia|i\.a\.|inteligencia artificial|modelo de lenguaje|asistente virtual|chatbot)\b/i, 'character'],
+  [/\b(mis instrucciones|el prompt|instrucciones del sistema)\b/i, 'character'],
 ];
 const LINKS = /\b(https?:\/\/|www\.)\S+|\b[\w.-]+\.(com|net|org|io|ai|dev|app|xyz|ru|cn)\b\S*/gi;
 const EMAILS = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;

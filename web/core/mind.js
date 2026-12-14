@@ -2,6 +2,7 @@
 // how the model's JSON reply changes the village. The engine applies every
 // effect; the model only proposes.
 import { GOODS } from './villagers.js';
+import { promptLanguageLine } from './i18n.js';
 import { PLOT_ACTIONS } from './router.js';
 import { villageNotes } from './village.js';
 
@@ -160,6 +161,7 @@ export function buildRequest(sim, v, plan, extra = {}) {
     `Task: ${INSTRUCTIONS[plan.intent](c)}`,
     `Allowed actions: ${allowed.join(', ')}.`,
     EFFORT_HINT[extra.lane || 'fast'],
+    promptLanguageLine(sim.settings?.lang),
   ].filter(Boolean).join('\n');
   const messages = [
     { role: 'system', content: systemPrompt(v) },

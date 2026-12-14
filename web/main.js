@@ -21,12 +21,17 @@ import { createVoices, createSound, createListener, canListen, shouldSpeak, part
 import { loadPrefs, savePrefs, nextSpeed, pickPrefs, PREFS } from './core/prefs.js';
 import { colors, setPalette, describeScene, keyAction, KEY_HELP, selectionOrder, TABS } from './ui/access.js';
 import { createTutorial } from './ui/tutorial.js';
+import { dailySpec, dailyScore, utcDate, cleanName, addLocal } from './core/daily.js';
+import { readWatchParams, pickFocus, focusPoint, overlayData } from './ui/spectator.js';
+import { t, applyStatic } from './core/i18n.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const usd = (x) => (x < 0.01 ? '$' + x.toFixed(4) : '$' + x.toFixed(3));
 const tps = (x) => (x ? Math.round(x) + ' tok/s' : '-');
 const ms = (x) => (x >= 1000 ? (x / 1000).toFixed(1) + 's' : Math.round(x) + 'ms');
+// Add-on 50: the player's language for the page.
+const tr = (key, vars) => t(key, state.settings.lang || 'en', vars);
 const INTENT_LABEL = { reflect: 'thinking about you', muse: 'thinking', small_talk: 'small talk', gossip: 'gossip', trade: 'trading', react_player: 'answering you', confront: 'confronting', plot: 'plot turn', vote: 'voting' };
 
 const state = {
@@ -47,7 +52,7 @@ const state = {
 
 // Add-ons 18-20: sound and voices. Nothing plays until the first tap.
 const sound = createSound({ getVolumes: () => ({ music: +state.settings.music || 0, sfx: +state.settings.sfx || 0 }) });
-const voices = createVoices({ getMode: () => state.settings.voices || 'off' });
+const voices = createVoices({ getMode: () => state.settings.voices || 'off', getLang: () => (state.settings.lang === 'es' && state.sim?.useLive() ? 'es' : 'en') });
 const unlockAudio = () => sound.unlock();
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, unlockAudio, { passive: true });
 let lastBlip = 0;
@@ -61,6 +66,7 @@ function applyLook() {
   for (const k of ['fast', 'strong', 'good', 'bad', 'warn']) root.style.setProperty(`--${k}`, pal[k]);
   document.body.classList.toggle('reduced', !!st.reducedMotion);
   document.body.classList.toggle('contrast', st.colors === 'contrast');
+  applyStatic(document, st.lang || 'en');
 }
 
 // Add-on 44: a quiet line for screen readers, and the last thing said near you.
@@ -88,7 +94,7 @@ async function boot() {
   } catch { /* static host: demo only */ }
   applyLook();
   state.ops = createOps({ state, $, esc, toast });
-  state.tutorial = createTutorial({ $, store, onChange: (step) => announce(step === 'done' ? 'Tutorial finished.' : `Tutorial: ${$('#tutText').textContent}`, true) });
+  state.tutorial = createTutorial({ $, store, getLang: () => state.settings.lang || 'en', onChange: (step) => announce(step === 'done' ? 'Tutorial finished.' : `Tutorial: ${$('#tutText').textContent}`, true) });
   $('#feedbackBtn').onclick = () => state.ops.openFeedback();
   state.code = () => state.sim ? scenarioCode({ seed: state.sim.seed, errand: state.sim.errand.custom ? 'custom' : state.sim.errand.id, effort: state.sim.settings.effort }) || '' : '';
   buildStart();
@@ -100,7 +106,25 @@ async function boot() {
   state.recap = wireRecap({ $, toast, getSim: () => state.sim });
   wireStick({ $, state });
   wireInstall({ $, toast });
+  // Add-on 48: ?watch=1 plays by itself for a stream.
+  try { state.spectator = readWatchParams(location.search || ''); } catch { state.spectator = null; }
+  if (state.spectator) startSpectator();
   requestAnimationFrame(loop);
+}
+
+function startSpectator() {
+  const w = state.spectator;
+  document.body.classList.add('spectator');
+  document.body.classList.toggle('chroma', !!w.chroma);
+  const errands = ['watch', 'peacemaker', 'kingmaker', 'schemer'];
+  const seed = w.seed || 1 + Math.floor(Math.random() * 99999);
+  // Spectator games always run in demo mode, so a stream left running never spends money.
+  const settings = { ...state.settings, provider: 'demo', voices: 'off' };
+  const sim = new Sim({ seed, errand: w.errand || errands[seed % errands.length], settings });
+  state.zoom = 'follow';
+  state.focus = null;
+  begin(sim);
+  $('#overlay').hidden = false;
 }
 
 function buildStart() {
@@ -126,7 +150,15 @@ function buildStart() {
   };
   sel.onchange = note;
   note();
-  $('#startBtn').onclick = () => startGame();
+  $('#startBtn').onclick = () => { state.daily = null; startGame(); };
+  // Add-on 47: the same village for everyone today.
+  const spec = dailySpec(utcDate());
+  $('#dailyDate').textContent = spec.date;
+  $('#dailyBtn').onclick = () => { state.daily = dailySpec(utcDate()); state.errand = state.daily.errand; $('#startSeed').value = String(state.daily.seed); $('#startEffort').value = state.daily.effort; startGame(); };
+  // Add-on 49: two players on one keyboard.
+  $('#startCoop').checked = !!state.coop;
+  $('#startCoop').onchange = () => { state.coop = !!$('#startCoop').checked; $('#coopNote').hidden = !state.coop; };
+  $('#coopNote').hidden = !state.coop;
   const save = store.get('hamlet.save', null);
   $('#continueBtn').hidden = !save;
   if (save) $('#continueBtn').textContent = `Continue: ${save.label}`;
@@ -155,7 +187,9 @@ function startGame() {
   const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
   const scenario = state.errand === 'custom' ? store.get('hamlet.scenario', null) : null;
   const castEdits = store.get('hamlet.cast', null);
-  const sim = new Sim({ seed, errand: scenario ? undefined : state.errand, scenario, castEdits, settings: state.settings, provider, config: state.serverModels ? { models: state.serverModels } : undefined });
+  const daily = state.daily && !scenario && state.daily.seed === seed ? state.daily : null;
+  const sim = new Sim({ seed, errand: scenario ? undefined : state.errand, scenario, castEdits: daily ? null : castEdits, settings: state.settings, provider, coop: !!state.coop, config: state.serverModels ? { models: state.serverModels } : undefined });
+  if (daily) sim.daily = { date: daily.date };
   begin(sim);
 }
 
@@ -171,14 +205,14 @@ function begin(sim, { loaded = false } = {}) {
   $('#toasts').innerHTML = '';
   closeTalk();
   sim.on('thought', (e) => state.flashes.set(e.villager, { lane: e.lane, until: performance.now() + 700, latency: e.latencyMs }));
-  sim.on('playerLearned', (r) => toast(`You learned: “${r.claim}”`));
+  sim.on('playerLearned', (r) => toast(tr('toast.learned', { claim: r.claim })));
   sim.on('notice', (n) => { toast(n, 'warn'); sound.play('warn'); });
   sim.on('offer', (o) => showOffer(o));
-  sim.on('gameover', (g) => { state.ops?.event('end', { result: g.win ? 'win' : 'loss', ending: g.ending, calls: g.summary?.calls, spend: g.summary?.cost }); setTimeout(() => showEnd(g), 1200); });
+  sim.on('gameover', (g) => { state.ops?.event('end', { result: g.win ? 'win' : 'loss', ending: g.ending, calls: g.summary?.calls, spend: g.summary?.cost }); setTimeout(() => (state.spectator ? startSpectator() : showEnd(g)), state.spectator ? 12000 : 1200); });
   sim.on('day', (d) => {
-    toast(`Day ${d} begins. ${WEATHER[sim.weather]?.label || ''}.`);
+    toast(`${tr('toast.day', { day: d })} ${WEATHER[sim.weather]?.label || ''}.`);
     state.ops?.event('day');
-    if (store.set('hamlet.save', sim.toSave())) toast('Saved. You can carry on from here later.');
+    if (!state.spectator && store.set('hamlet.save', sim.toSave())) toast(tr('toast.saved'));
   });
   sim.on('quest', (q) => toast(q.status === 'done' ? `Favour done for ${sim.byId[q.giver].first}.` : `${sim.byId[q.giver].first} asked a favour. It’s in your Journal.`));
   let lastFallbackToast = -99;
@@ -193,7 +227,7 @@ function begin(sim, { loaded = false } = {}) {
     toast(note);
   });
   sim.on('reflect', (r) => { if (state.selected?.first === r.who && state.tab === 'inspect') refreshPanel(true); });
-  sim.on('meeting', () => { toast('The meeting has begun. Watch the votes come in.'); sound.play('bell'); });
+  sim.on('meeting', () => { toast(tr('toast.meeting')); sound.play('bell'); });
   // Add-ons 18 and 20: voices and sounds for what happens near you.
   sim.on('say', (line) => {
     // Add-on 44: screen readers hear lines as the Screen reader setting says.
@@ -211,7 +245,7 @@ function begin(sim, { loaded = false } = {}) {
   sim.on('playerLearned', () => sound.play('learn'));
   sim.on('gameover', (g) => { sound.play(g.win ? 'win' : 'lose'); voices.stop(); });
   sim.on('day', () => sound.play('rooster'));
-  $('#errandName').textContent = `Errand: ${sim.errand.title}`;
+  $('#errandName').textContent = `${sim.daily ? `Today’s village (${sim.daily.date}) · ` : ''}Errand: ${sim.errand.title}${sim.companion ? ' · two players' : ''}`;
   $('#startScreen').hidden = true;
   $('#endScreen').hidden = true;
   state.faces.clear();
@@ -221,7 +255,7 @@ function begin(sim, { loaded = false } = {}) {
   setTab(state.tab);
   state.lastPos = { x: sim.player.x, y: sim.player.y };
   // Add-on 42: the tutorial runs on a player's first game, or when they ask for it.
-  if (state.wantTutorial || (!loaded && state.tutorial.shouldOffer())) state.tutorial.start();
+  if (!state.spectator && (state.wantTutorial || (!loaded && state.tutorial.shouldOffer()))) state.tutorial.start();
   state.wantTutorial = false;
   announce(`${sim.errand.title}. ${describeScene(sim)} Press H for keys.`, true);
 }
@@ -350,7 +384,7 @@ function camera() {
   let scale = fit, ox, oy;
   if (state.zoom === 'follow') {
     scale = Math.max(fit, Math.min(r.width, r.height) / (11 * TILE));
-    const p = state.sim.player;
+    const p = state.spectator ? focusPoint(state.sim, state.focus) : state.sim.player;
     ox = r.width / 2 - (p.x * TILE + 8) * scale;
     oy = r.height / 2 - (p.y * TILE + 8) * scale;
     ox = Math.min(0, Math.max(r.width - worldW * scale, ox));
@@ -384,7 +418,7 @@ function draw(now) {
   }
   drawRipples(sim);
   // People, sorted by y.
-  const people = [...sim.villagers, sim.player].sort((a, b) => a.y - b.y);
+  const people = [...sim.villagers, ...(state.spectator ? [] : [sim.player]), ...(sim.companion ? [sim.companion] : [])].sort((a, b) => a.y - b.y);
   for (const p of people) drawPerson(p, now);
   drawWeather(sim, now);
   // Night and dusk.
@@ -482,7 +516,7 @@ function drawPerson(p, now) {
     const step = moving && !state.settings.reducedMotion ? Math.floor(now / 160 + hashStr(p.id) % 3) % 2 : 0;
     ctx.drawImage(spriteCanvas(p, p.asleep ? 'down' : f.dir, step), Math.round(cx - SPRITE_W / 2), Math.round(cy + 7 - SPRITE_H));
   } else {
-  const body = p.isPlayer ? '#f0b45a' : p.color;
+  const body = p.isCompanion ? '#5ab0f0' : p.isPlayer ? '#f0b45a' : p.color;
   ctx.fillStyle = '#2a1e14'; ctx.fillRect(cx - 4.5, cy - 3.5 + bob, 9, 9);
   ctx.fillStyle = body; ctx.fillRect(cx - 4, cy - 3 + bob, 8, 8);
   ctx.fillStyle = p.isPlayer ? '#e8b896' : SKIN[hashStr(p.id) % SKIN.length];
@@ -504,7 +538,7 @@ function drawPerson(p, now) {
 
 function drawBubble(cam, b, fs) {
   const sim = state.sim;
-  const who = b.who === 'player' ? sim.player : sim.byId[b.who];
+  const who = b.who === 'player' ? sim.player : b.who === 'companion' ? sim.companion : sim.byId[b.who];
   if (!who) return;
   const [sx, sy0] = toScreen(cam, who.x, who.y);
   const sy = sy0 - 16 * cam.scale - 6;
@@ -549,9 +583,15 @@ function loop(now) {
     const st = state.stick || { x: 0, y: 0 };
     sim.player.input.x = Math.max(-1, Math.min(1, (k.has('right') ? 1 : 0) - (k.has('left') ? 1 : 0) + st.x));
     sim.player.input.y = Math.max(-1, Math.min(1, (k.has('down') ? 1 : 0) - (k.has('up') ? 1 : 0) + st.y));
+    if (sim.companion) {
+      const k2 = state.keys2 || new Set();
+      sim.companion.input.x = (k2.has('right') ? 1 : 0) - (k2.has('left') ? 1 : 0);
+      sim.companion.input.y = (k2.has('down') ? 1 : 0) - (k2.has('up') ? 1 : 0);
+    }
     sim.step(dt / 2); sim.step(dt / 2);
     const talkV = state.talkWith;
-    if (talkV && sim.distTo(talkV, sim.player) > 4) closeTalk();
+    if (talkV && sim.distTo(talkV, talkBody()) > 4) closeTalk();
+    if (state.spectator) state.focus = pickFocus(sim, state.focus);
     const lp = state.lastPos;
     if (lp) { const d = Math.hypot(sim.player.x - lp.x, sim.player.y - lp.y); if (d > 0.01) { state.tutorial.note('moved', d); lp.x = sim.player.x; lp.y = sim.player.y; } }
   }
@@ -559,6 +599,7 @@ function loop(now) {
   if (sim && now - (state.lastAria || 0) > 5000) { state.lastAria = now; canvas.setAttribute?.('aria-label', `Village map. ${describeScene(sim)}`); }
   draw(now);
   if (sim) drawTimeline($('#timeline'), sim);
+  if (sim && state.spectator && now - (state.lastOverlay || 0) > 500) { state.lastOverlay = now; renderOverlay(sim); }
   if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); sound.setPart(partOfDay(sim.hour(), { meeting: sim.meeting.phase !== 'none', over: !!sim.gameOver })); }
   requestAnimationFrame(loop);
 }
@@ -579,12 +620,12 @@ function refreshHud() {
   const s = sim.metrics.summary();
   const liveNow = sim.useLive();
   $('#spend').innerHTML = `<span class="${liveNow ? 'live' : 'sim'}">${liveNow ? 'Live' : sim.settings.provider === 'live' ? 'Simulated (cap)' : 'Demo'}</span> · ${usd(s.cost)} · ${(s.fastShare * 100).toFixed(0)}% fast`;
-  $('#pauseBtn').textContent = sim.paused ? 'Resume' : 'Pause';
+  $('#pauseBtn').textContent = sim.paused ? tr('hud.resume') : tr('hud.pause');
   $('#speedBtn').textContent = `${sim.settings.speed}×`;
-  $('#zoomBtn').textContent = state.zoom === 'fit' ? 'Zoom in' : 'Whole map';
+  $('#zoomBtn').textContent = state.zoom === 'fit' ? tr('hud.zoomIn') : tr('hud.whole');
   const near = sim.nearestVillager(2.5);
   $('#talkHint').hidden = !near || !$('#talk').hidden || !!sim.gameOver;
-  if (near) $('#talkHint').textContent = `Talk to ${near.first} (E)`;
+  if (near) $('#talkHint').textContent = tr('hud.talkTo', { name: near.first });
   refreshMeeting();
 }
 
@@ -769,19 +810,20 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
   const seg = (key, opts, label, note = '') => `<div class="setting" role="group" aria-label="${esc(label)}"><span class="label">${label}</span><div class="seg" data-key="${key}">${opts.map(([v, l, dis]) => `<button data-v="${v}" aria-pressed="${String(st[key]) === String(v)}" class="${String(st[key]) === String(v) ? 'on' : ''}" ${dis ? 'disabled' : ''}>${l}</button>`).join('')}</div>${note ? `<div class="small muted">${note}</div>` : ''}</div>`;
   const head = (t) => `<h3 class="set-head">${t}</h3>`;
   target.innerHTML =
-    head('Playing') +
-    seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], 'Game speed', 'Also - and = on the keyboard.') +
-    seg('textSize', [[1, 'Normal'], [1.25, 'Large'], [1.5, 'Largest']], 'Text size') +
-    seg('music', [[0, 'Off'], [0.4, 'Quiet'], [0.8, 'Normal']], 'Music', 'Changes with the time of day and during the meeting.') +
-    seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], 'Sound effects') +
-    seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], 'Villager voices', voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
-    head('Seeing and hearing') +
-    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], 'Look', 'All drawn by code, no image files.') +
-    seg('colors', [['default', 'Standard'], ['cb', 'Colour-blind safe'], ['contrast', 'High contrast']], 'Colours', 'Lanes also differ by shape: circle for fast, diamond for strong.') +
-    seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
-    seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
-    seg('announce', [['near', 'Lines near you'], ['talk', 'Only who you’re talking to'], ['off', 'Off']], 'Screen reader', 'What a screen reader reads out as villagers speak. L reads where you are; H lists every key.') +
-    (inGame ? head('Models') +
+    head(tr('set.playing')) +
+    seg('lang', [['en', 'English'], ['es', 'Español']], tr('set.lang'), tr('set.langNote')) +
+    seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], tr('set.speed'), 'Also - and = on the keyboard.') +
+    seg('textSize', [[1, 'Normal'], [1.25, 'Large'], [1.5, 'Largest']], tr('set.textSize')) +
+    seg('music', [[0, 'Off'], [0.4, 'Quiet'], [0.8, 'Normal']], tr('set.music'), 'Changes with the time of day and during the meeting.') +
+    seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], tr('set.sfx')) +
+    seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], tr('set.voices'), voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
+    head(tr('set.seeing')) +
+    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], tr('set.art'), 'All drawn by code, no image files.') +
+    seg('colors', [['default', 'Standard'], ['cb', 'Colour-blind safe'], ['contrast', 'High contrast']], tr('set.colors'), 'Lanes also differ by shape: circle for fast, diamond for strong.') +
+    seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], tr('set.motion')) +
+    seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], tr('set.markers'), 'Circle = fast lane, diamond = strong lane.') +
+    seg('announce', [['near', 'Lines near you'], ['talk', 'Only who you’re talking to'], ['off', 'Off']], tr('set.announce'), 'What a screen reader reads out as villagers speak. L reads where you are; H lists every key.') +
+    (inGame ? head(tr('set.models')) +
     seg('provider', [['demo', 'Demo (simulated)'], ['live', 'Live Fireworks', !state.live]], 'Models', state.live ? 'Live calls go through the Hamlet server, which holds your key.' : 'Live needs the Hamlet server running with FIREWORKS_API_KEY.') +
     seg('routing', [['auto', 'Nexus Auto'], ['two-lane', 'Two lanes'], ['fast-only', 'Fast only'], ['strong-only', 'Strong only']], 'Routing', 'Nexus Auto sends every call to model “auto” and shows which model served it.') +
     seg('effort', [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['max', 'Max']], 'Effort', 'Higher effort lowers the bar for the strong lane. Nexus has no documented API field for effort yet, so Hamlet’s own router applies it.') +
@@ -792,7 +834,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     seg('parallel', [['all', 'All 20 at once'], ['limited', 'Up to 12']], 'Thinking in parallel') +
     (state.live ? '' : seg('demoFailures', [[true, 'Show now and then'], [false, 'Never']], 'Simulated failures', 'Demo only: about 1 call in 200 fails and the fallback model answers, so you can see the switch.')) : '') +
     (state.features?.analytics ? seg('shareStats', [[true, 'Share'], [false, 'Don’t share']], 'Anonymous play stats', 'How long games last, which endings people reach and where they stop. No names, nothing you type. Off if your browser asks sites not to track.') : '') +
-    `<div class="setting"><div class="row"><button id="resetPrefsBtn">Reset these settings</button><button id="keysBtn">Keyboard keys</button><button id="tutBtn">Show me how to play</button></div><div class="small muted">Your settings are kept in this browser for next time.</div></div>` +
+    `<div class="setting"><div class="row"><button id="resetPrefsBtn">${esc(tr('set.reset'))}</button><button id="keysBtn">${esc(tr('set.keys'))}</button><button id="tutBtn">${esc(tr('set.tutorial'))}</button></div><div class="small muted">Your settings are kept in this browser for next time.</div></div>` +
     (inGame ? `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>` : '');
   target.querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
     const key = g.dataset.key;
@@ -839,7 +881,8 @@ function closeEditor() { $('#editor').hidden = true; }
 
 function showKeys() {
   $('#editorTitle').textContent = 'Keyboard keys';
-  $('#editorBody').innerHTML = `<dl class="keys">${KEY_HELP.map(([k, d]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(d)}</dd>`).join('')}</dl>`;
+  const coopKeys = state.sim?.companion ? [['I J K L', 'second player walks (read the scene with V instead of L)'], ['O', 'second player talks to whoever is nearest']] : [];
+  $('#editorBody').innerHTML = `<dl class="keys">${[...KEY_HELP, ...coopKeys].map(([k, d]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(d)}</dd>`).join('')}</dl>`;
   $('#editorActions').innerHTML = '<button id="keysDone" class="primary">Done</button>';
   $('#editor').hidden = false;
   $('#keysDone').onclick = closeEditor;
@@ -848,21 +891,23 @@ function showKeys() {
 }
 
 // ---------- talking ----------
-function openTalk(v) {
+function openTalk(v, by = 'player') {
   const sim = state.sim;
   state.talkWith = v;
+  state.talkBy = by === 'companion' && sim.companion ? 'companion' : 'player';
   state.selected = v;
   $('#talkName').textContent = v.name;
   $('#talkRole').textContent = v.role;
   refreshTalkFace();
   const acts = [
-    ['chat', 'Chat'], ['ask_news', 'Ask for news'], ['spread', 'Tell them…'], ['plead', `Ask for support`],
-    ['gift', 'Give 3 coins'], ...(v.makes ? [['buy', `Buy ${v.makes}`]] : []), ['say', 'Say…'],
+    ['chat', tr('act.chat')], ['ask_news', tr('act.ask_news')], ['spread', tr('act.spread')], ['plead', tr('act.plead')],
+    ['gift', tr('act.gift')], ...(v.makes ? [['buy', tr('act.buy', { good: v.makes })]] : []), ['say', tr('act.say')],
   ];
   const fq = questFor(sim, v, 'fetch');
-  if (fq) acts.unshift(['give', `Give ${fq.good}`]);
+  if (fq) acts.unshift(['give', tr('act.give', { good: fq.good })]);
   const word = questFor(sim, v, 'word');
-  if (word) acts.unshift(['deliver', `Pass on ${sim.byId[word.giver].first}’s message`]);
+  if (word) acts.unshift(['deliver', tr('act.deliver', { name: sim.byId[word.giver].first })]);
+  if (state.talkBy === 'companion') $('#talkRole').textContent = tr('talk.friend', { role: v.role });
   $('#talkActions').innerHTML = acts.map(([a, l], i) => `<button data-act="${a}"${i < 9 ? ` aria-keyshortcuts="${i + 1}"` : ''}>${i < 9 ? `<span class="kn" aria-hidden="true">${i + 1}</span>` : ''}${esc(l)}</button>`).join('');
   $('#talkActions').querySelectorAll('button').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
   $('#talkSub').hidden = true;
@@ -871,7 +916,8 @@ function openTalk(v) {
   announce(`Talking to ${v.name}, ${v.role}. Press 1 to ${Math.min(9, acts.length)} to pick what to say, Esc to leave.`, true);
   $('#talkActions').querySelector('button')?.focus?.({ preventScroll: true });
 }
-function closeTalk() { state.talkWith = null; $('#talk').hidden = true; listener?.stop(); }
+function talkBody() { const sim = state.sim; return state.talkBy === 'companion' && sim?.companion ? sim.companion : sim?.player; }
+function closeTalk() { state.talkWith = null; state.talkBy = 'player'; $('#talk').hidden = true; listener?.stop(); }
 
 // Add-on 17: the face of whoever you're talking to, updated after each reply.
 function refreshTalkFace() {
@@ -893,12 +939,14 @@ function wireMic() {
   const btn = $('#micBtn');
   if (!btn) return;
   if (!canListen(window)) { btn.hidden = true; return; }
+  const lang = state.settings.lang === 'es' ? 'es-ES' : 'en-US';
+  if (listener && listener.lang !== lang) { listener.stop(); listener = null; }
   listener ||= createListener({
-    lang: state.settings.lang === 'es' ? 'es-ES' : 'en-US',
+    lang,
     onText: (text, final) => { const box = $('#sayText'); if (box) { box.value = text.slice(0, 120); if (final) box.focus(); } },
     onState: (s, why) => {
       const b = $('#micBtn');
-      if (b) { b.classList.toggle('on', s === 'listening'); b.textContent = s === 'listening' ? 'Listening…' : 'Speak'; }
+      if (b) { b.classList.toggle('on', s === 'listening'); b.textContent = s === 'listening' ? tr('talk.listening') : tr('talk.speak'); }
       if (s === 'error' && why === 'not-allowed') toast('Hamlet can’t hear you: the browser blocked the microphone.', 'warn');
     },
   });
@@ -922,7 +970,7 @@ function talkAct(act) {
     return;
   }
   if (act === 'say') {
-    sub.innerHTML = `<input id="sayText" maxlength="120" placeholder="Say something to ${esc(v.first)}…" autocomplete="off"><button id="micBtn" title="Speak instead of typing">Speak</button><button id="sayBtn" class="primary">Say</button>`;
+    sub.innerHTML = `<input id="sayText" maxlength="120" placeholder="${esc(tr('talk.placeholder', { name: v.first }))}" autocomplete="off"><button id="micBtn" title="Speak instead of typing">${esc(tr('talk.speak'))}</button><button id="sayBtn" class="primary">${esc(tr('talk.say'))}</button>`;
     sub.hidden = false;
     wireMic();
     const go = () => { const t = $('#sayText').value.trim(); if (t) doAct('say', { text: t }); };
@@ -937,7 +985,7 @@ function talkAct(act) {
 function doAct(act, payload) {
   const sim = state.sim;
   const v = state.talkWith;
-  const r = sim.playerAction(act, { villagerId: v.id, ...payload });
+  const r = sim.playerAction(act, { villagerId: v.id, by: state.talkBy, ...payload });
   if (!r.ok) { toast(r.why, 'warn'); announce(r.why, true); }
   else { sound.play(act === 'gift' || act === 'buy' ? 'coin' : 'blip'); state.tutorial.note('act', act); }
   $('#talkSub').hidden = true;
@@ -968,7 +1016,7 @@ function toast(text, kind = '', ttl = 6000) {
 function showEnd(g) {
   const sim = state.sim;
   const s = g.summary;
-  $('#endTitle').textContent = g.win ? `${sim.errand.title}: you did it` : `${sim.errand.title}: not this time`;
+  $('#endTitle').textContent = tr(g.win ? 'end.win' : 'end.lose', { errand: sim.errand.title });
   $('#endReason').textContent = g.reason;
   const found = store.get('hamlet.endings', {});
   const fresh = g.ending && !found[g.ending];
@@ -993,19 +1041,25 @@ function showEnd(g) {
   $('#endReport').innerHTML = reportHtml(rep, { esc, usd });
   $('#reportDownload').onclick = () => downloadJson(rep, `hamlet-nexus-report-${rep.seed}.json`);
   try { state.recap.show(g); } catch (err) { console.warn('recap card', err); }
+  renderDaily(sim, g).catch((err) => console.warn('daily', err));
   $('#endScreen').hidden = false;
 }
 
 // ---------- input ----------
 function wireInput() {
   const keyMap = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+  // Add-on 49: the second player walks with I J K L.
+  const keyMap2 = { KeyI: 'up', KeyK: 'down', KeyJ: 'left', KeyL: 'right' };
   addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     const sim = state.sim;
     if (!sim) return;
     if (state.whatIf?.isOpen()) { if (e.code === 'Escape') state.whatIf.close(); return; }
     if (e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return; // let the focused button take it
+    if (sim.companion && keyMap2[e.code]) { (state.keys2 ||= new Set()).add(keyMap2[e.code]); e.preventDefault(); return; }
+    if (sim.companion && e.code === 'KeyO') { const v = sim.nearestVillager(2.5, sim.companion); if (v) openTalk(v, 'companion'); e.preventDefault(); return; }
     if (keyMap[e.code]) { state.keys.add(keyMap[e.code]); e.preventDefault(); }
+    if (state.spectator) return;
     if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
     if (e.code === 'Escape') { if (!$('#editor').hidden) closeEditor(); else closeTalk(); }
     if (e.code === 'KeyP') sim.paused = !sim.paused;
@@ -1013,8 +1067,8 @@ function wireInput() {
     const a = keyAction(e.code, { talkOpen: !$('#talk').hidden });
     if (a) { doKey(a); e.preventDefault(); }
   });
-  addEventListener('keyup', (e) => { if (keyMap[e.code]) state.keys.delete(keyMap[e.code]); });
-  addEventListener('blur', () => state.keys.clear());
+  addEventListener('keyup', (e) => { if (keyMap[e.code]) state.keys.delete(keyMap[e.code]); if (keyMap2[e.code]) state.keys2?.delete(keyMap2[e.code]); });
+  addEventListener('blur', () => { state.keys.clear(); state.keys2?.clear(); });
   canvas.addEventListener('pointerdown', (e) => {
     const sim = state.sim;
     if (!sim) return;
@@ -1044,6 +1098,56 @@ function wireInput() {
   $('#zoomBtn').onclick = () => { state.zoom = state.zoom === 'fit' ? 'follow' : 'fit'; };
   $('#talkClose').onclick = closeTalk;
   $('#talkHint').onclick = () => { const v = state.sim?.nearestVillager(2.5); if (v) openTalk(v); };
+}
+
+// Add-on 48: the stream strip along the bottom of the map.
+function renderOverlay(sim) {
+  const d = overlayData(sim);
+  const f = state.focus;
+  const who = f?.kind === 'villager' ? sim.byId[f.id] : null;
+  $('#overlay').innerHTML = `<div class="ov-top"><b>${esc(d.title)}</b><span class="ov-mode">${esc(tr(d.mode === 'live' ? 'ov.live' : 'ov.demo'))}</span>${who ? `<span class="ov-focus">${esc(tr('ov.watching', { name: who.first, why: tr('ov.why.' + (f.reason || 'about')) }))}</span>` : f ? `<span class="ov-focus">${esc(tr('ov.watchingPlace', { why: tr('ov.why.' + (f.reason || 'meeting')) }))}</span>` : ''}</div>` +
+    `<div class="ov-stats">${d.stats.map(([k, v]) => `<span><i>${esc(k)}</i> ${esc(v)}</span>`).join('')}</div>` +
+    `<ul class="ov-talk">${d.talk.map((l) => `<li><span class="lane ${l.lane}"></span><b>${esc(l.who)}</b>${l.to ? ' → ' + esc(l.to) : ''}: ${esc(l.text)}${l.model ? ` <span class="badge ${l.lane}">${esc(l.model)}</span>` : ''}</li>`).join('')}</ul>`;
+}
+
+// Add-on 47: the daily village's score and leaderboard on the end screen.
+async function renderDaily(sim, g) {
+  const box = $('#dailyBox');
+  if (!sim.daily) { box.hidden = true; return; }
+  const date = sim.daily.date;
+  const score = dailyScore(g);
+  box.hidden = false;
+  const server = !!state.features?.daily;
+  const board = (list) => list.length ? `<ol class="board">${list.map((e) => `<li><b>${esc(e.name)}</b> <span>${e.score}</span>${e.win ? ' <span class="tag">won</span>' : ''}</li>`).join('')}</ol>` : `<p class="muted small">${esc(tr('daily.none'))}</p>`;
+  const local = () => store.get('hamlet.daily', {})[date] || [];
+  box.innerHTML = `<h3>${esc(tr('daily.title', { date }))}</h3><p><b>${esc(tr('daily.score', { score }))}</b> <span class="muted small">${esc(tr('daily.how'))}</span></p>` +
+    `<div class="row"><input id="dailyName" maxlength="16" placeholder="${esc(tr('daily.name'))}" value="${esc(store.get('hamlet.dailyName', ''))}" autocomplete="nickname"><button id="dailyPost" class="primary">${esc(tr('daily.post'))}</button></div>` +
+    `<p class="muted small">${esc(tr(server ? 'daily.server' : 'daily.local'))}</p>` +
+    `<h4>${esc(tr('daily.board'))}</h4><div id="dailyBoard">${server ? `<p class="muted small">${esc(tr('daily.loading'))}</p>` : board(local())}</div>`;
+  const load = async () => {
+    try { const r = await fetch(`api/daily?date=${encodeURIComponent(date)}`); if (r.ok) $('#dailyBoard').innerHTML = board((await r.json()).top || []); } catch { $('#dailyBoard').innerHTML = board(local()); }
+  };
+  if (server) load();
+  $('#dailyName').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') $('#dailyPost').click(); };
+  $('#dailyPost').onclick = async () => {
+    const name = cleanName($('#dailyName').value);
+    if (!name) return toast(tr('daily.badName'), 'warn');
+    store.set('hamlet.dailyName', name);
+    const entry = { date, name, score, win: !!g.win, ending: g.ending || '' };
+    $('#dailyPost').disabled = true;
+    if (server) {
+      try {
+        const r = await fetch('api/daily', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { toast(j.error || tr('daily.refused'), 'warn'); $('#dailyPost').disabled = false; return; }
+        toast(j.kept ? tr('daily.kept') : j.rank ? tr('daily.rank', { rank: j.rank }) : tr('daily.posted'));
+        return load();
+      } catch { /* fall through to local */ }
+    }
+    store.set('hamlet.daily', addLocal(store.get('hamlet.daily', {}), date, { name, score, win: !!g.win, ending: g.ending || '' }));
+    $('#dailyBoard').innerHTML = board(local());
+    toast(tr('daily.savedLocal'));
+  };
 }
 
 function setSpeed(v) {

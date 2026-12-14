@@ -6,12 +6,16 @@ import { LiveProvider } from './core/providers.js';
 import { DEFAULT_SETTINGS, DEMO_SEED } from './core/config.js';
 import { opinionWord, topSuspect } from './core/mind.js';
 import { hashStr, makeRng } from './core/rng.js';
+import { drawTimeline, hitTimeline } from './ui/timeline.js';
+import { createWhatIf } from './ui/whatif.js';
+import { wireRecap } from './ui/recap.js';
+import { wireStick, wireInstall } from './ui/touch.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const usd = (x) => (x < 0.01 ? '$' + x.toFixed(4) : '$' + x.toFixed(3));
 const ms = (x) => (x >= 1000 ? (x / 1000).toFixed(1) + 's' : Math.round(x) + 'ms');
-const INTENT_LABEL = { muse: 'thinking', small_talk: 'small talk', gossip: 'gossip', trade: 'trading', react_player: 'answering you', confront: 'confronting', plot: 'plot turn', vote: 'voting' };
+const INTENT_LABEL = { reflect: 'thinking about you', muse: 'thinking', small_talk: 'small talk', gossip: 'gossip', trade: 'trading', react_player: 'answering you', confront: 'confronting', plot: 'plot turn', vote: 'voting' };
 
 const state = {
   sim: null,
@@ -43,6 +47,10 @@ async function boot() {
   } catch { /* static host: demo only */ }
   buildStart();
   wireInput();
+  state.whatIf = createWhatIf({ $, esc, usd, ms, intentLabel: INTENT_LABEL, getSim: () => state.sim });
+  state.recap = wireRecap({ $, toast, getSim: () => state.sim });
+  wireStick({ $, state });
+  wireInstall({ $, toast });
   requestAnimationFrame(loop);
 }
 
@@ -88,6 +96,7 @@ function startGame() {
   sim.on('offer', (o) => showOffer(o));
   sim.on('gameover', (g) => setTimeout(() => showEnd(g), 1200));
   sim.on('day', (d) => toast(`Day ${d} begins.`));
+  sim.on('reflect', (r) => { if (state.selected?.first === r.who && state.tab === 'inspect') refreshPanel(true); });
   sim.on('meeting', () => toast('The meeting has begun. Watch the votes come in.'));
   $('#errandName').textContent = `Errand: ${sim.errand.title}`;
   $('#startScreen').hidden = true;
@@ -304,13 +313,15 @@ function loop(now) {
   const sim = state.sim;
   if (sim && !sim.gameOver) {
     const k = state.keys;
-    sim.player.input.x = (k.has('right') ? 1 : 0) - (k.has('left') ? 1 : 0);
-    sim.player.input.y = (k.has('down') ? 1 : 0) - (k.has('up') ? 1 : 0);
+    const st = state.stick || { x: 0, y: 0 };
+    sim.player.input.x = Math.max(-1, Math.min(1, (k.has('right') ? 1 : 0) - (k.has('left') ? 1 : 0) + st.x));
+    sim.player.input.y = Math.max(-1, Math.min(1, (k.has('down') ? 1 : 0) - (k.has('up') ? 1 : 0) + st.y));
     sim.step(dt / 2); sim.step(dt / 2);
     const talkV = state.talkWith;
     if (talkV && sim.distTo(talkV, sim.player) > 4) closeTalk();
   }
   draw(now);
+  if (sim) drawTimeline($('#timeline'), sim);
   if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); }
   requestAnimationFrame(loop);
 }
@@ -402,9 +413,10 @@ function renderRouter(sim) {
   const items = sim.routerLog.slice(-60).reverse().map((e) => {
     const verdict = `${e.score.toFixed(2)} ${e.score >= e.threshold ? '≥' : '<'} ${e.threshold.toFixed(2)}`;
     const after = e.done ? ` · ${esc(String(e.served || '').split('/').pop())} · ${ms(e.latencyMs)} · ${usd(e.cost)}${e.simulated ? '' : ' live'}` : ' · thinking…';
-    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
+    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}${e.done ? `<button class="wi" data-wi="${e.id}">What if?</button>` : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
   });
-  $('#tab-router').innerHTML = `<p class="small muted">Each thought gets an importance score. At effort ${sim.settings.effort} the bar is ${(0.78 - 0.5 * { low: 0.1, normal: 0.45, high: 0.75, max: 1 }[sim.settings.effort]).toFixed(2)}: below it goes fast, at or above goes strong. Fast replies that reach for a plot action get asked again on the strong lane.</p><ul class="log">${items.join('')}</ul>`;
+  $('#tab-router').innerHTML = `<p class="small muted">Each thought gets an importance score. At effort ${sim.settings.effort} the bar is ${(0.78 - 0.5 * { low: 0.1, normal: 0.45, high: 0.75, max: 1 }[sim.settings.effort]).toFixed(2)}: below it goes fast, at or above goes strong. Fast replies that reach for a plot action get asked again on the strong lane. Tap What if? to hear the other lane answer the same moment.</p><ul class="log">${items.join('')}</ul>`;
+  $('#tab-router').querySelectorAll('[data-wi]').forEach((b) => b.onclick = () => state.whatIf.open(+b.dataset.wi));
 }
 
 function renderInspect(sim) {
@@ -427,6 +439,7 @@ function renderInspect(sim) {
     <h3>Likes most</h3>${ops.slice(0, 3).map(fmt).join('')}
     <h3>Likes least</h3>${ops.slice(-3).reverse().map(fmt).join('')}
     <h3>Has heard</h3>${rumors.length ? rumors.slice(-6).map((r) => `<div class="small">“${esc(r.claim)}”</div>`).join('') : '<div class="small muted">No news.</div>'}
+    <h3>Remembers about you</h3>${(v.playerMemory || []).length ? v.playerMemory.slice().reverse().map((m) => `<div class="small">Day ${m.day}: ${esc(m.text)}</div>`).join('') : '<div class="small muted">Nothing yet. Villagers think back on you at nightfall.</div>'}
     <h3>Remembers</h3>${v.memory.slice(-6).reverse().map((m) => `<div class="small">${esc(m)}</div>`).join('') || '<div class="small muted">Nothing yet.</div>'}`;
 }
 
@@ -550,6 +563,7 @@ function showEnd(g) {
     <div class="stat"><div class="k">All strong</div><div class="v">${usd(s.strongOnlyCost)}</div></div>
     <div class="stat"><div class="k">Fast / strong avg</div><div class="v">${ms(s.fastAvgMs)} / ${ms(s.strongAvgMs)}</div></div></div>
     <p class="small muted">${sim.settings.provider === 'live' ? `${s.live} live calls, ${s.simulated} simulated.` : 'Demo mode: models and costs were simulated.'}</p>`;
+  try { state.recap.show(g); } catch (err) { console.warn('recap card', err); }
   $('#endScreen').hidden = false;
 }
 
@@ -560,6 +574,7 @@ function wireInput() {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     const sim = state.sim;
     if (!sim) return;
+    if (state.whatIf?.isOpen()) { if (e.code === 'Escape') state.whatIf.close(); return; }
     if (keyMap[e.code]) { state.keys.add(keyMap[e.code]); e.preventDefault(); }
     if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
     if (e.code === 'Escape') closeTalk();
@@ -583,6 +598,12 @@ function wireInput() {
       return;
     }
     sim.walkPlayerTo(Math.round(wx), Math.round(wy));
+  });
+  $('#timeline').addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (!state.sim) return;
+    const id = hitTimeline($('#timeline'), e.clientX, e.clientY);
+    if (id != null) state.whatIf.open(id);
   });
   $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); });
   $('#pauseBtn').onclick = () => { if (state.sim) state.sim.paused = !state.sim.paused; };

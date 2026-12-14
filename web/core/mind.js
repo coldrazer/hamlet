@@ -13,6 +13,7 @@ export const ALLOWED = {
   confront: ['accuse', 'insult', 'forgive', 'cool', 'none'],
   plot: ['accuse', 'forgive', 'ally', 'report', 'counsel', 'share_rumor', 'none'],
   vote: ['vote'],
+  reflect: ['none'],
 };
 
 const PLACE_WORDS = ['bakery', 'smithy', 'tavern', 'chapel', 'plaza', 'well', 'dock', 'mill', 'fields', 'stalls', 'weaver', 'herbs', 'carpenter'];
@@ -105,6 +106,7 @@ const INSTRUCTIONS = {
   react_player: (c) => `The stranger, a traveller new to the village, ${c.playerActText} You feel ${c.playerOpinion} toward them.`,
   confront: (c) => `You are face to face with ${c.targetName}. Your grudge: they ${c.grudgeReason}. Decide: accuse, insult, forgive, cool, or let it pass with none.`,
   plot: (c) => c.plotText,
+  reflect: (c) => `The day is over. Today the stranger: ${(c.playerLog || []).join('; ')}. In one or two sentences, in your own voice, put what you now make of the stranger in "say" (it is a private note, not spoken). Use action none.`,
   vote: (c) => `The village meeting is voting on: ${c.motion} Options: ${c.options.join(' / ')}. Answer with action "vote" and claim set to exactly one option, and say one sentence explaining your vote.`,
 };
 
@@ -147,6 +149,7 @@ export function buildRequest(sim, v, plan, extra = {}) {
   const user = [
     `Time: Day ${sim.day()}, ${sim.clockText()}. You are at: ${sim.placeName(sim.whereIs(v))}. Mood: ${v.mood > 0.3 ? 'cheerful' : v.mood < -0.3 ? 'sour' : 'steady'}. Coins: ${v.coins}.`,
     `Nearby: ${sim.nearby(v, 3).map((o) => `${o.name} (${o.role}, ${opinionWord(sim.opinion(v, o))})`).join('; ') || 'no one'}${sim.distTo(v, sim.player) < 3 ? '; the stranger' : ''}.`,
+    (v.playerMemory || []).length ? `What you remember of the stranger:\n${v.playerMemory.slice(-3).map((m) => `- Day ${m.day}: ${m.text}`).join('\n')}` : '',
     v.memory.length ? `You remember:\n${v.memory.slice(-6).map((m) => '- ' + m).join('\n')}` : '',
     v.rumors.size ? `News you know:\n${[...v.rumors].slice(-4).map((id) => '- ' + sim.rumors.get(id).claim).join('\n')}` : '',
     v.grudges.length ? `Grudges: ${v.grudges.filter((g) => g.weight > 0.1).map((g) => `${sim.byId[g.to].name}, who ${g.reason}`).join('; ')}` : '',

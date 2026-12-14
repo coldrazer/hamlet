@@ -61,6 +61,18 @@ const SIM_MODELS = {
 };
 const LATENCY = { 'glm-5p3-flash': [160, 380], 'nemotron-lightning-3p5-30b-a3b': [110, 260], 'glm-5p3': [900, 2100], 'deepseek-v4p1-flash': [380, 800], 'kimi-k3p1-pro': [1300, 2500] };
 
+// A villager's private note on the stranger at the end of a day.
+function reflectLine(c, r) {
+  const log = [...new Set((c.playerLog || []).map((x) => x.replace(/: .*$/, '').replace(/ ".*"$/, ' something')))];
+  const did = log.length ? log.slice(0, 2).join(' and ') : 'kept to themselves';
+  const feel = c.playerOpinion;
+  const verdict = feel === 'close friend' || feel === 'friendly'
+    ? r.pick(['I think I trust them.', 'Decent sort, for an outsider.', 'I’d stand by them.'])
+    : feel === 'neutral' ? r.pick(['I haven’t made up my mind.', 'Can’t read them yet.', 'Time will tell.'])
+    : r.pick(['I don’t trust them.', 'They want something from us.', 'I’ll keep an eye on them.']);
+  return `The stranger ${did}. ${verdict}`;
+}
+
 export class DemoProvider {
   constructor(seed = 1) {
     this.rng = makeRng(seed ^ 0xdeadbeef);
@@ -133,6 +145,8 @@ export class DemoProvider {
       }
       case 'react_player':
         return this.reactPlayer(req, base, strong);
+      case 'reflect':
+        return { ...base, say: reflectLine(c, r), action: 'none' };
       case 'confront': {
         let act;
         const fc = c.forgiveChance ?? 0.2;

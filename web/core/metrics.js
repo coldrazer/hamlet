@@ -6,7 +6,7 @@ const STRONG_REF = 'glm-5p3';
 export class Metrics {
   constructor() {
     this.calls = [];
-    this.total = { calls: 0, fast: 0, strong: 0, escalated: 0, cost: 0, strongOnlyCost: 0, tokens: 0, fastLatency: [], strongLatency: [], simulated: 0, live: 0, failed: 0 };
+    this.total = { calls: 0, fast: 0, strong: 0, escalated: 0, cost: 0, strongOnlyCost: 0, tokens: 0, fastLatency: [], strongLatency: [], simulated: 0, live: 0, failed: 0, extraCalls: 0, extraCost: 0 };
   }
   record(c) {
     const usage = c.usage || {};
@@ -24,6 +24,18 @@ export class Metrics {
     t.tokens += (usage.prompt_tokens || 0) + (usage.completion_tokens || 0);
     (c.lane === 'fast' ? t.fastLatency : t.strongLatency).push(c.latencyMs);
     if (c.simulated) t.simulated++; else t.live++;
+    return entry;
+  }
+  // A call outside village play (a what-if replay): counts toward spend,
+  // not toward lane shares or latency averages.
+  recordExtra(c) {
+    const usage = c.usage || {};
+    const cost = typeof c.costUsd === 'number' ? c.costUsd : costOf(c.servedModel, usage);
+    const entry = { ...c, cost, strongOnlyCost: 0, extra: true };
+    this.calls.push(entry);
+    if (this.calls.length > 4000) this.calls.shift();
+    this.total.extraCalls++;
+    this.total.extraCost += cost;
     return entry;
   }
   // Dollars per hour over the last `windowSec` of sim clock.
@@ -49,7 +61,7 @@ export class Metrics {
       cost: t.cost, strongOnlyCost: t.strongOnlyCost, tokens: t.tokens,
       fastAvgMs: avg(t.fastLatency), strongAvgMs: avg(t.strongLatency),
       fastP95Ms: p95(t.fastLatency), strongP95Ms: p95(t.strongLatency),
-      simulated: t.simulated, live: t.live, failed: t.failed,
+      simulated: t.simulated, live: t.live, failed: t.failed, extraCalls: t.extraCalls, extraCost: t.extraCost,
     };
   }
 }

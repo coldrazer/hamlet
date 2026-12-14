@@ -81,6 +81,8 @@ export function makeVillager(def, rng) {
     grudges: [],
     memory: [],
     rumors: new Set(),
+    playerToday: [], // what the stranger did with this villager today
+    playerMemory: [], // [{ day, text }]: end-of-day notes on the stranger, carried forward
     lean: 0, // -1..1 toward the meeting's motion, moved mostly by the player
     suspects: {}, // id -> suspicion about the chapel box
     stats: { calls: 0, cost: 0, lastModel: '-', lastLatency: 0, lastLane: null, lastIntent: '-', tokens: 0 },

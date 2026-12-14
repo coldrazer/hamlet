@@ -11,6 +11,7 @@ import { Metrics } from './metrics.js';
 import { DEFAULT_CONFIG, DEFAULT_SETTINGS, DEMO_SEED } from './config.js';
 import { GOODS } from './villagers.js';
 import * as village from './village.js';
+import { guardPlayerText, filterReply } from './guard.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const DAY_REAL_SEC = 360; // six real minutes per in-game day
@@ -45,6 +46,7 @@ export class Sim {
     this.questSeq = 0;
     this.playerClaims = [];
     this.liesCaught = 0;
+    this.safety = { guarded: 0, filtered: 0, dropped: 0 }; // add-ons 31 and 32
     this.nightLog = [];
     this.notes = '';
     this.listeners = {};
@@ -487,7 +489,11 @@ export class Sim {
         .catch((err) => {
           this.inFlight--;
           this.metrics.total.failed++;
-          if (err && (err.code === 'cap' || err.code === 429)) {
+          if (err && (err.code === 'paused' || err.code === 'nokey')) {
+            // Add-on 34: the host paused live calls. Carry on in demo mode.
+            if (this.settings.provider === 'live') this.emit('notice', 'Live calls are paused on this server, so the village carries on with simulated replies.');
+            this.settings.provider = 'demo';
+          } else if (err && (err.code === 'cap' || err.code === 429 || err.code === 'visitor')) {
             if (!this.capReached) this.emit('notice', 'Spend cap reached. The village keeps going on simulated models.');
             this.capReached = true;
           } else this.emit('notice', `A live call failed (${err && err.message}). Using a simulated reply.`);
@@ -555,6 +561,7 @@ export class Sim {
       return;
     }
     sanitizeAction(req, reply);
+    this.screenReply(v, req, r, reply, entry);
     entry.say = reply.say;
     entry.action = reply.action;
     if (req.intent === 'reflect') {
@@ -583,10 +590,36 @@ export class Sim {
     return best;
   }
 
+  // Add-on 32: a villager's line is checked before anyone sees or hears it.
+  // A line that steps out of the story is swapped for a simulated one.
+  screenReply(v, req, r, reply, entry) {
+    for (const k of ['say', 'claim']) {
+      if (!reply[k]) continue;
+      const f = filterReply(reply[k], k === 'say' ? 140 : 120);
+      if (f.drop) {
+        let alt;
+        try { alt = parseReply(JSON.stringify(this.demo.compose(req, r))) || {}; } catch { alt = { say: 'Hm. Never mind.', claim: '' }; }
+        reply[k] = alt[k] || '';
+        this.safety.dropped++;
+        entry.filtered = 'replaced';
+      } else if (f.flagged) {
+        reply[k] = f.text;
+        this.safety.filtered++;
+        entry.filtered = f.reasons.join(', ');
+      }
+    }
+  }
+
   playerAction(act, payload = {}) {
     const v = this.byId[payload.villagerId];
     if (!v || this.gameOver || this.meeting.phase === 'voting') return { ok: false, why: 'not now' };
     if (this.distTo(v, this.player) > 3) return { ok: false, why: `${v.first} is too far away` };
+    if (payload.text != null) {
+      // Add-on 31: the player's words are tidied before any villager hears them.
+      const g = guardPlayerText(payload.text, 120);
+      payload = { ...payload, text: g.text };
+      if (g.flagged) { this.safety.guarded++; this.emit('notice', `${v.first} only heard the plain words; the parts that read like orders to a machine were left out.`); }
+    }
     const plan = { intent: 'react_player', act, target: 'player', playerText: payload.text || '', stakes: act === 'plead' ? 0.15 : 0, forced: true };
     const extra = { ctx: {} };
     if (act === 'gift') {
@@ -691,6 +724,7 @@ export class Sim {
     }
     const rec = this.metrics.recordExtra({ at: this.clock, villager: e.villager, intent: 'replay', lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated });
     const reply = parseReply(res.text) || {};
+    if (reply.say) { const f = filterReply(reply.say); reply.say = f.drop ? '(stepped out of the story; Hamlet hid this line)' : f.text; if (f.flagged) this.safety.filtered++; }
     return { ok: true, lane, model: String(res.servedModel || model).split('/').pop(), latencyMs: res.latencyMs, cost: rec.cost, say: reply.say || '(no reply)', action: reply.action || 'none', simulated: res.simulated, tokens: (res.usage.completion_tokens || 0) };
   }
 
@@ -698,7 +732,7 @@ export class Sim {
   // Everything needed to carry on later. Calls in flight are dropped, the
   // world is rebuilt from the seed, and what-if replays start fresh.
   toSave() {
-    const skip = new Set(['listeners', 'provider', 'world', 'demo', 'whatIfDemo', 'rng', 'vrng', 'errand', 'byId', 'pending', 'inFlight', 'bubbles', 'ripples', 'routerLog', 'metrics', 'playerOffer']);
+    const skip = new Set(['listeners', 'provider', 'world', 'demo', 'whatIfDemo', 'rng', 'vrng', 'errand', 'byId', 'pending', 'inFlight', 'bubbles', 'ripples', 'routerLog', 'metrics', 'playerOffer', 'startedAtMs']);
     const body = {};
     for (const [k, v] of Object.entries(this)) if (!skip.has(k)) body[k] = v;
     body.villagers = this.villagers.map((v) => ({ ...v, busy: false, thinking: null, queued: null, bubble: null }));

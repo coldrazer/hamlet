@@ -1,0 +1,29 @@
+# Add-on 40: tests run on every push and pull request.
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Unit tests
+        run: npm test
+      - name: A whole demo game, headless
+        run: node tools/sim-report.js --errand watch --seed 1214 | head -8
+      - name: Load test, small
+        run: node tools/loadtest.js --players 30 --seconds 4
+      - name: No keys in the repo
+        run: |
+          if git grep -nIE '\b(fw|sk)_[A-Za-z0-9]{20,}' -- . ':!test/*'; then
+            echo "Something that looks like an API key is committed. Remove it and rotate the key."; exit 1
+          fi

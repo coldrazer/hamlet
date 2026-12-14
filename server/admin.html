@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hamlet admin</title>
+<style>
+  :root { --bg: #f6f1e7; --ink: #2b241c; --muted: #7a6d5d; --line: #d9ccb6; --card: #fffaf1; --red: #b0412e; --green: #3f7a3a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1d1a16; --ink: #efe6d6; --muted: #a59783; --line: #3b342b; --card: #26221c; --red: #e0735f; --green: #7fbf73; } }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 980px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .big { font-size: 28px; font-weight: 700; } .muted { color: var(--muted); } .small { font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; } td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 6px 0; } .bar i { display: block; height: 100%; background: var(--green); }
+  .bar.hot i { background: var(--red); }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button.stop { background: var(--red); color: #fff; border-color: var(--red); } button.go { background: var(--green); color: #fff; border-color: var(--green); }
+  input { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); width: 280px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; border: 1px solid var(--line); }
+  .live { color: var(--green); border-color: var(--green); } .off { color: var(--red); border-color: var(--red); }
+  pre { white-space: pre-wrap; word-break: break-word; margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hamlet admin</h1>
+  <div class="muted small" id="sub">Spend, players and problems on this server.</div>
+  <div id="login" class="card" style="margin-top:14px">
+    <div class="row"><input id="token" type="password" placeholder="Admin token (ADMIN_TOKEN in .env)" autocomplete="current-password"><button id="go">Open</button></div>
+    <div class="small muted" id="loginMsg" style="margin-top:6px">The token stays in this tab only.</div>
+  </div>
+  <div id="app" hidden>
+    <div class="card row" style="margin-top:14px; justify-content: space-between">
+      <div><span id="state" class="pill">…</span> <span class="small muted" id="up"></span></div>
+      <div class="row"><button id="kill">Pause live calls</button><button id="signout">Sign out</button></div>
+    </div>
+    <div class="grid">
+      <div class="card"><h2>Spend</h2><div id="spend"></div></div>
+      <div class="card"><h2>Calls</h2><div id="calls"></div></div>
+      <div class="card"><h2>Players</h2><div id="play"></div></div>
+      <div class="card"><h2>Endings and quits</h2><div id="endings"></div></div>
+    </div>
+    <div class="grid">
+      <div class="card"><h2>Feedback</h2><div id="feedback" class="small"></div></div>
+      <div class="card"><h2>Errors</h2><div id="errors" class="small"></div></div>
+    </div>
+  </div>
+</main>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const usd = (x) => '$' + (+x || 0).toFixed(x < 1 ? 3 : 2);
+  let token = sessionStorage.getItem('hamletAdmin') || '';
+  let last = null, timer = null;
+  async function api(path, opts = {}) {
+    const r = await fetch(path, { ...opts, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' } });
+    if (r.status === 401) throw new Error('auth');
+    return r.json();
+  }
+  const bar = (v, cap) => { const pct = Math.min(100, cap ? (v / cap) * 100 : 0); return `<div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div>`; };
+  const table = (obj, empty) => { const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]); return e.length ? `<table>${e.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>` : `<div class="muted">${empty}</div>`; };
+  function render(d) {
+    last = d;
+    const s = d.spend;
+    $('#state').className = 'pill ' + (s.live && !s.paused ? 'live' : 'off');
+    $('#state').textContent = !s.live ? 'Demo only: no key' : s.paused ? 'Live calls paused' : 'Live';
+    $('#kill').textContent = s.paused ? 'Resume live calls' : 'Pause live calls';
+    $('#kill').className = s.paused ? 'go' : 'stop';
+    $('#kill').disabled = !s.live;
+    $('#up').textContent = `Up ${Math.round(d.upSeconds / 60)} min · ${d.memoryMb} MB${s.publicDemo ? ' · public caps' : ''}`;
+    $('#spend').innerHTML = `<div class="big">${usd(s.lastHourUsd)}</div><div class="small muted">last hour, cap ${usd(s.caps.hourlyUsd)}</div>${bar(s.lastHourUsd, s.caps.hourlyUsd)}
+      <div class="small">Since start: <b>${usd(s.totalUsd)}</b> · per game cap ${usd(s.caps.sessionUsd)}${s.publicDemo ? ` · per visitor ${usd(s.caps.visitorHourlyUsd)}/h` : ''}</div>
+      ${s.topSessions.length ? `<table style="margin-top:6px">${s.topSessions.map((x) => `<tr><td>game ${esc(x.id)}</td><td>${usd(x.spend)}</td></tr>`).join('')}</table>` : ''}`;
+    $('#calls').innerHTML = `<div class="big">${s.ok}</div><div class="small muted">answered of ${s.calls} asked · avg ${s.avgMs} ms · ${s.fallbacks} fallbacks</div>
+      <div class="small" style="margin-top:6px">Turned away:</div>${table(s.rejected, 'none')}
+      <div class="small muted" style="margin-top:6px">${d.guard} recent messages refused by the guard</div>`;
+    const p = d.play;
+    $('#play').innerHTML = `<div class="big">${s.activeVisitors}</div><div class="small muted">visitors with live calls in the last 10 min (${s.visitors} since start)</div>
+      <table style="margin-top:6px"><tr><td>Games started</td><td>${p.started}</td></tr><tr><td>Finished</td><td>${p.ended} (${p.wins} won)</td></tr><tr><td>Left before the end</td><td>${p.quit}</td></tr><tr><td>Loaded a save</td><td>${p.loads}</td></tr><tr><td>Game length, median</td><td>${p.medianMinutes} min (90%: ${p.p90Minutes})</td></tr><tr><td>Save codes kept</td><td>${d.saves}</td></tr></table>
+      <div class="small" style="margin-top:6px">Errands:</div>${table(p.errands, 'none yet')}`;
+    $('#endings').innerHTML = `<div class="small">Endings</div>${table(p.endings, 'none yet')}<div class="small" style="margin-top:8px">Where players left</div>${table(p.quitsAt, 'nobody has left early')}`;
+    $('#feedback').innerHTML = d.feedback.length ? d.feedback.map((f) => `<div style="margin-bottom:8px"><b>${esc(f.rating || 'note')}</b> <span class="muted">${esc(f.t.slice(5, 16).replace('T', ' '))}${f.context ? ` · Day ${esc(f.context.day)} · ${esc(f.context.errand)} · ${esc(f.context.mode)}` : ''}</span><pre>${esc(f.text)}</pre></div>`).join('') : '<div class="muted">None yet.</div>';
+    $('#errors').innerHTML = d.errors.length ? d.errors.map((e) => `<div style="margin-bottom:8px"><b>${esc(e.where)}</b> <span class="muted">${esc(e.t.slice(5, 19).replace('T', ' '))}</span><pre>${esc(e.message)}${e.stack ? '\n' + esc(e.stack.split('\n').slice(0, 3).join('\n')) : ''}</pre></div>`).join('') : '<div class="muted">None.</div>';
+  }
+  async function refresh() {
+    try { render(await api('/api/admin/stats')); $('#login').hidden = true; $('#app').hidden = false; }
+    catch (e) { if (e.message === 'auth') { token = ''; sessionStorage.removeItem('hamletAdmin'); $('#app').hidden = true; $('#login').hidden = false; $('#loginMsg').textContent = 'That token didn’t work.'; clearInterval(timer); timer = null; } }
+  }
+  function start() { refresh(); if (!timer) timer = setInterval(refresh, 5000); }
+  $('#go').onclick = () => { token = $('#token').value.trim(); if (!token) return; sessionStorage.setItem('hamletAdmin', token); $('#token').value = ''; start(); };
+  $('#token').onkeydown = (e) => { if (e.key === 'Enter') $('#go').click(); };
+  $('#signout').onclick = () => { token = ''; sessionStorage.removeItem('hamletAdmin'); clearInterval(timer); timer = null; $('#app').hidden = true; $('#login').hidden = false; };
+  $('#kill').onclick = async () => {
+    const pausing = !last?.spend?.paused;
+    if (pausing && !confirm('Pause all live calls? Players carry on in demo mode until you resume.')) return;
+    await api('/api/admin/pause', { method: 'POST', body: JSON.stringify({ paused: pausing }) }).catch(() => {});
+    refresh();
+  };
+  if (token) start();
+</script>
+</body>
+</html>

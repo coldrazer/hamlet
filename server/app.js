@@ -1,0 +1,175 @@
+// The Hamlet server as a function, so tests and the load test can start it
+// on any port with a fake upstream. server.js starts the real one.
+import http from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, join, normalize, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { PRICES } from '../web/core/prices.js';
+import { createProxy } from './proxy.js';
+import { createLog } from './log.js';
+import { createLimiter } from './limits.js';
+import { createStats, cleanEvent } from './stats.js';
+import { createSaveStore, CODE_RE } from './saves.js';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const webDir = join(root, 'web');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN', 'permissions-policy': 'camera=(), geolocation=()' };
+
+export function createApp({
+  config, apiKey = '', env = {}, publicDemo = false, fetchImpl = fetch, now = () => Date.now(),
+  logDir = null, dataDir = null, trustProxy = false, adminToken = '', echo = false,
+} = {}) {
+  const log = createLog({ dir: logDir, now, echo });
+  const proxy = createProxy({ config, apiKey, env, publicDemo, fetchImpl, now });
+  const limiter = createLimiter({ now });
+  const stats = createStats();
+  const saves = createSaveStore({ dir: dataDir ? join(dataDir, 'saves') : null, now });
+  const salt = randomBytes(16).toString('hex'); // visitor ids change on each restart
+  const adminHash = adminToken && adminToken.length >= 16 ? createHash('sha256').update(adminToken).digest() : null;
+  const startedAt = now();
+  const features = { feedback: true, analytics: true, cloudSave: true, logs: true };
+
+  function visitorOf(req) {
+    const fwd = trustProxy ? String(req.headers['fly-client-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
+    const ip = fwd || req.socket?.remoteAddress || 'unknown';
+    return createHash('sha256').update(salt + ip).digest('hex').slice(0, 12);
+  }
+  function isAdmin(req) {
+    if (!adminHash) return false;
+    const m = String(req.headers.authorization || '').match(/^Bearer (.+)$/);
+    if (!m) return false;
+    return timingSafeEqual(createHash('sha256').update(m[1]).digest(), adminHash);
+  }
+  function send(res, status, body, type = 'application/json', extra = {}) {
+    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', ...SECURITY, ...extra });
+    res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+  }
+  async function readJson(req, limit) {
+    let raw = '';
+    for await (const chunk of req) { raw += chunk; if (raw.length > limit) return { tooBig: true }; }
+    try { return { body: JSON.parse(raw) }; } catch { return { bad: true }; }
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const p = url.pathname;
+    const visitor = visitorOf(req);
+    if (p === '/healthz') return send(res, 200, { ok: true, live: !!apiKey, paused: proxy.isPaused(), upSeconds: Math.round((now() - startedAt) / 1000) });
+    if (p === '/api/config' && req.method === 'GET') {
+      return send(res, 200, {
+        live: !!apiKey && !proxy.isPaused(),
+        paused: proxy.isPaused(),
+        models: config.models,
+        prices: PRICES,
+        caps: { sessionUsd: publicDemo ? config.caps.publicSessionUsd : config.caps.sessionUsd, hourlyUsd: config.caps.hourlyUsd },
+        sendReasoningEffort: config.sendReasoningEffort,
+        features,
+      });
+    }
+    if (p === '/api/think' && req.method === 'POST') {
+      const r = await readJson(req, 64_000);
+      if (r.tooBig) return send(res, 413, { error: 'Too large' });
+      if (r.bad) return send(res, 400, { error: 'Bad JSON' });
+      const out = await proxy.think(r.body, { visitor });
+      if (out.status >= 500) log.write('request', { status: out.status, code: out.body.code, visitor });
+      if (out.body.code === 'guard') log.write('guard', { visitor });
+      if (out.body.code === 'upstream') log.error('upstream', out.body.error, { visitor });
+      return send(res, out.status, out.body);
+    }
+    // Add-on 35: errors from players' browsers.
+    if (p === '/api/log' && req.method === 'POST') {
+      if (!limiter.hit('log:' + visitor, 20, 600_000)) return send(res, 429, { error: 'Too many' });
+      const r = await readJson(req, 4_000);
+      if (!r.body) return send(res, 400, { error: 'Bad' });
+      const b = r.body;
+      log.write('error', { where: 'browser', message: String(b.message || '').slice(0, 300), stack: String(b.stack || '').slice(0, 1200), source: String(b.source || '').slice(0, 120), game: String(b.game || '').slice(0, 16), visitor });
+      return send(res, 204, '');
+    }
+    // Add-on 36: anonymous play events.
+    if (p === '/api/event' && req.method === 'POST') {
+      if (!limiter.hit('ev:' + visitor, 120, 3600_000)) return send(res, 429, { error: 'Too many' });
+      const r = await readJson(req, 2_000);
+      const e = cleanEvent(r.body);
+      if (!e) return send(res, 400, { error: 'Bad event' });
+      stats.record(e);
+      log.write('event', { ...e, visitor });
+      return send(res, 204, '');
+    }
+    // Add-on 37: feedback from inside the game.
+    if (p === '/api/feedback' && req.method === 'POST') {
+      if (!limiter.hit('fb:' + visitor, 5, 3600_000)) return send(res, 429, { error: 'That’s plenty for one hour, thank you.' });
+      const r = await readJson(req, 4_000);
+      const text = String(r.body?.text || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 1000);
+      if (!text) return send(res, 400, { error: 'Write something first' });
+      const rating = ['good', 'ok', 'bad'].includes(r.body.rating) ? r.body.rating : null;
+      const ctx = r.body.context && typeof r.body.context === 'object' ? { day: +r.body.context.day || null, errand: String(r.body.context.errand || '').slice(0, 24), code: String(r.body.context.code || '').slice(0, 24), mode: r.body.context.mode === 'live' ? 'live' : 'demo' } : null;
+      log.write('feedback', { text, rating, context: ctx, visitor });
+      return send(res, 200, { ok: true });
+    }
+    // Add-on 38: save codes.
+    if (p === '/api/save' && req.method === 'POST') {
+      if (!limiter.hit('save:' + visitor, 20, 86_400_000)) return send(res, 429, { error: 'Too many saves from here today' });
+      const r = await readJson(req, 2_100_000);
+      if (r.tooBig) return send(res, 413, { error: 'Save too large' });
+      if (!r.body) return send(res, 400, { error: 'Bad save' });
+      const out = await saves.put(r.body.save).catch((e) => { log.error('save', e); return { ok: false, why: 'Couldn’t store the save' }; });
+      return send(res, out.ok ? 200 : 400, out.ok ? { code: out.code, expiresDays: out.expiresDays } : { error: out.why });
+    }
+    if (p.startsWith('/api/save/') && req.method === 'GET') {
+      if (!limiter.hit('load:' + visitor, 30, 3600_000)) return send(res, 429, { error: 'Too many tries' });
+      const code = decodeURIComponent(p.slice('/api/save/'.length)).toLowerCase();
+      if (!CODE_RE.test(code)) return send(res, 400, { error: 'That doesn’t look like a save code' });
+      const save = await saves.get(code);
+      return save ? send(res, 200, { save }) : send(res, 404, { error: 'No save with that code (they last 30 days)' });
+    }
+    // Add-on 34: admin page and its API. Off unless ADMIN_TOKEN is set (16+ characters).
+    if (p === '/admin' || p.startsWith('/api/admin/')) {
+      if (!adminHash) return send(res, 404, 'Not found', 'text/plain');
+      if (p === '/admin') {
+        const html = await readFile(join(root, 'server', 'admin.html'));
+        return send(res, 200, html, 'text/html; charset=utf-8', { 'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" });
+      }
+      if (!limiter.hit('admin:' + visitor, 120, 60_000) || !isAdmin(req)) { log.write('request', { status: 401, path: p, visitor }); return send(res, 401, { error: 'Admin token needed' }); }
+      if (p === '/api/admin/stats' && req.method === 'GET') {
+        return send(res, 200, {
+          spend: proxy.adminStats(), play: stats.summary(), logCounts: log.counts(),
+          errors: log.recent('error', 30), feedback: log.recent('feedback', 30), guard: log.recent('guard', 10).length,
+          saves: await saves.count(), upSeconds: Math.round((now() - startedAt) / 1000), memoryMb: Math.round(process.memoryUsage().rss / 1e6),
+        });
+      }
+      if (p === '/api/admin/pause' && req.method === 'POST') {
+        const r = await readJson(req, 200);
+        const on = proxy.setPaused(!!r.body?.paused);
+        log.write('admin', { action: on ? 'pause' : 'resume', visitor });
+        return send(res, 200, { paused: on });
+      }
+      return send(res, 404, { error: 'Not found' });
+    }
+    // Static files from web/.
+    let path = normalize(decodeURIComponent(p)).replace(/^(\.\.[/\\])+/, '');
+    if (path === '/' || path === '\\') path = '/index.html';
+    const file = join(webDir, path);
+    if (!file.startsWith(webDir)) return send(res, 403, 'Forbidden', 'text/plain');
+    try {
+      const st = await stat(file);
+      if (!st.isFile()) throw new Error('not a file');
+      return send(res, 200, await readFile(file), TYPES[extname(file)] || 'application/octet-stream');
+    } catch {
+      return send(res, 404, 'Not found', 'text/plain');
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      log.error('server', err, { path: String(req.url).slice(0, 80) });
+      if (!res.headersSent) send(res, 500, { error: 'Server error' }); else res.end();
+    });
+  });
+  // Drop expired save codes once a day.
+  const pruneTimer = setInterval(() => saves.prune().catch(() => {}), 86_400_000);
+  pruneTimer.unref?.();
+  server.on('close', () => clearInterval(pruneTimer));
+  return { server, proxy, log, stats, saves };
+}

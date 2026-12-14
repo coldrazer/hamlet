@@ -3,6 +3,7 @@
 // No DOM here. The Sim calls these hooks; the browser only draws them.
 import { hashStr } from './rng.js';
 import { GOODS } from './villagers.js';
+import { guardPlayerText } from './guard.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -266,7 +267,8 @@ export function parseScenarioCode(code) {
 // Story text names the other villagers, so only these can be renamed.
 export const RENAMABLE = ['odile', 'nils', 'juniper', 'maud', 'aldous', 'hugo', 'agnes', 'ines', 'bram'];
 const TRAITS = ['greed', 'gossip', 'temper', 'piety', 'kindness', 'suspicion'];
-const cleanText = (s, n) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
+// Editor text reaches villagers' prompts, so it gets the same guard as what the player says (add-on 31).
+const cleanText = (s, n) => guardPlayerText(s, n).text;
 export function cleanCastEdits(edits) {
   const out = {};
   if (!edits || typeof edits !== 'object') return out;

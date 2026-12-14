@@ -15,6 +15,9 @@ import { nexusReport, reportHtml, downloadJson } from './ui/nexus.js';
 import { store, drawWeb, hitWeb, villageTabHtml, journalHtml, openCastEditor, openScenarioEditor } from './ui/village.js';
 import { WEATHER, ENDINGS, dailyRound, hhmm, questFor, scenarioCode, parseScenarioCode } from './core/village.js';
 import { scheduledPlace } from './core/villagers.js';
+import { spriteCanvas, tileRects, buildingRects, treeRects, windowSpots, paintRects, facing, SPRITE_W, SPRITE_H } from './ui/sprites.js';
+import { portraitCanvas, expressionFor, EXPRESSION_WORD } from './ui/portraits.js';
+import { createVoices, createSound, createListener, canListen, shouldSpeak, partOfDay } from './ui/audio.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -36,7 +39,15 @@ const state = {
   sessionId: Math.random().toString(36).slice(2, 12),
   flashes: new Map(), // villager id -> { lane, until, latency }
   lastPanel: 0,
+  faces: new Map(), // person id -> { dir, x, y } for sprite facing
 };
+
+// Add-ons 18-20: sound and voices. Nothing plays until the first tap.
+const sound = createSound({ getVolumes: () => ({ music: +state.settings.music || 0, sfx: +state.settings.sfx || 0 }) });
+const voices = createVoices({ getMode: () => state.settings.voices || 'off' });
+const unlockAudio = () => sound.unlock();
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, unlockAudio, { passive: true });
+let lastBlip = 0;
 
 // ---------- boot ----------
 async function boot() {
@@ -131,7 +142,7 @@ function begin(sim, { loaded = false } = {}) {
   closeTalk();
   sim.on('thought', (e) => state.flashes.set(e.villager, { lane: e.lane, until: performance.now() + 700, latency: e.latencyMs }));
   sim.on('playerLearned', (r) => toast(`You learned: “${r.claim}”`));
-  sim.on('notice', (n) => toast(n, 'warn'));
+  sim.on('notice', (n) => { toast(n, 'warn'); sound.play('warn'); });
   sim.on('offer', (o) => showOffer(o));
   sim.on('gameover', (g) => { state.ops?.event('end', { result: g.win ? 'win' : 'loss', ending: g.ending, calls: g.summary?.calls, spend: g.summary?.cost }); setTimeout(() => showEnd(g), 1200); });
   sim.on('day', (d) => {
@@ -152,10 +163,22 @@ function begin(sim, { loaded = false } = {}) {
     toast(note);
   });
   sim.on('reflect', (r) => { if (state.selected?.first === r.who && state.tab === 'inspect') refreshPanel(true); });
-  sim.on('meeting', () => toast('The meeting has begun. Watch the votes come in.'));
+  sim.on('meeting', () => { toast('The meeting has begun. Watch the votes come in.'); sound.play('bell'); });
+  // Add-ons 18 and 20: voices and sounds for what happens near you.
+  sim.on('say', (line) => {
+    if (shouldSpeak(line, { mode: state.settings.voices, talkWith: state.talkWith?.id, playerId: sim.player.id })) voices.speak(sim.byId[line.whoId] || { id: line.whoId }, line.text);
+    if (line.nearPlayer && performance.now() - lastBlip > 400) { lastBlip = performance.now(); sound.play('talk'); }
+  });
+  sim.on('playerReply', () => { if (state.talkWith) refreshTalkFace(); });
+  sim.on('vote', () => sound.play('vote'));
+  sim.on('playerLearned', () => sound.play('learn'));
+  sim.on('gameover', (g) => { sound.play(g.win ? 'win' : 'lose'); voices.stop(); });
+  sim.on('day', () => sound.play('rooster'));
   $('#errandName').textContent = `Errand: ${sim.errand.title}`;
   $('#startScreen').hidden = true;
   $('#endScreen').hidden = true;
+  state.faces.clear();
+  sound.unlock();
   prerender(sim);
   renderSettings();
   setTab(state.tab);
@@ -202,6 +225,7 @@ function prerender(sim) {
   const g = ground.getContext('2d');
   const rng = makeRng(sim.seed);
   const tiles = sim.world.tiles;
+  if (state.settings.art !== 'simple') return prerenderPixel(g, sim, rng, tiles);
   const C = { [T.GRASS]: '#4f7a3a', [T.PATH]: '#b89a68', [T.WATER]: '#2f5f86', [T.BRIDGE]: '#8a6440', [T.WALL]: '#4f7a3a', [T.FIELD]: '#a99446', [T.TREE]: '#4f7a3a', [T.PLAZA]: '#a79c87', [T.DOCK]: '#7a5a3a', [T.PROP]: '#a79c87' };
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const t = tiles[idx(x, y)];
@@ -247,6 +271,26 @@ function prerender(sim) {
     if (p.kind === 'well') { g.fillStyle = '#6d6a62'; g.beginPath(); g.arc(px + 8, py + 8, 6, 0, 7); g.fill(); g.fillStyle = '#1f3f5f'; g.beginPath(); g.arc(px + 8, py + 8, 3.5, 0, 7); g.fill(); }
     if (p.kind === 'stall') { g.fillStyle = '#7a4a2a'; g.fillRect(px + 1, py + 6, 14, 8); g.fillStyle = p.x % 2 ? '#c94f4f' : '#e8d8b0'; g.fillRect(px, py + 2, 16, 5); }
     if (p.kind === 'wheel') { g.strokeStyle = '#5e4128'; g.lineWidth = 2; g.beginPath(); g.arc(px + 8, py + 8, 7, 0, 7); g.stroke(); g.beginPath(); g.moveTo(px + 1, py + 8); g.lineTo(px + 15, py + 8); g.moveTo(px + 8, py + 1); g.lineTo(px + 8, py + 15); g.stroke(); }
+  }
+}
+
+// Add-on 16: the same village as pixel art.
+function prerenderPixel(g, sim, rng, tiles) {
+  const KIND = { [T.GRASS]: 'grass', [T.WALL]: 'grass', [T.TREE]: 'grass', [T.PATH]: 'path', [T.WATER]: 'water', [T.BRIDGE]: 'bridge', [T.FIELD]: 'field', [T.PLAZA]: 'plaza', [T.PROP]: 'plaza', [T.DOCK]: 'dock' };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = tiles[idx(x, y)];
+    const edge = t === T.WATER ? { left: x > 0 && tiles[idx(x - 1, y)] !== T.WATER && tiles[idx(x - 1, y)] !== T.BRIDGE, right: x < W - 1 && tiles[idx(x + 1, y)] !== T.WATER && tiles[idx(x + 1, y)] !== T.BRIDGE } : {};
+    g.save(); g.translate(x * TILE, y * TILE);
+    paintRects(g, tileRects(KIND[t] || 'grass', rng, edge));
+    g.restore();
+  }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (tiles[idx(x, y)] === T.TREE) paintRects(g, treeRects(x * TILE + 8, y * TILE + 8, rng));
+  for (const b of BUILDINGS) paintRects(g, buildingRects(b, TILE));
+  for (const p of PROPS) {
+    const px = p.x * TILE, py = p.y * TILE;
+    if (p.kind === 'well') paintRects(g, [[px + 2, py + 3, 12, 11, '#3a3530'], [px + 3, py + 4, 10, 9, '#8a857a'], [px + 5, py + 6, 6, 5, '#1f3f5f'], [px + 2, py, 1, 6, '#5e4128'], [px + 13, py, 1, 6, '#5e4128'], [px + 1, py - 1, 14, 2, '#8a4a2a']]);
+    if (p.kind === 'stall') { const c = p.x % 2 ? '#c94f4f' : '#e8d8b0'; paintRects(g, [[px + 1, py + 7, 14, 7, '#7a4a2a'], [px + 1, py + 7, 14, 1, '#5a3418'], [px, py + 1, 16, 5, c], [px + 2, py + 1, 3, 5, '#f4efe4'], [px + 8, py + 1, 3, 5, '#f4efe4'], [px + 3, py + 9, 2, 2, '#e0a060'], [px + 9, py + 9, 2, 2, '#c84040']]); }
+    if (p.kind === 'wheel') { g.strokeStyle = '#5e4128'; g.lineWidth = 2; g.beginPath(); g.arc(px + 8, py + 8, 7, 0, 7); g.stroke(); g.lineWidth = 1; for (let a = 0; a < 6; a++) { g.beginPath(); g.moveTo(px + 8, py + 8); g.lineTo(px + 8 + Math.cos(a) * 7, py + 8 + Math.sin(a) * 7); g.stroke(); } }
   }
 }
 
@@ -307,6 +351,10 @@ function draw(now) {
   if (h >= 18) { a = Math.min(0.45, (h - 18) / 4 * 0.45); col = h < 20 ? '90,40,20' : '20,20,60'; }
   if (h < 7) { a = Math.max(0, (7 - h) / 1 * 0.3); }
   if (a > 0) { ctx.fillStyle = `rgba(${col},${a})`; ctx.fillRect(0, 0, W * TILE, H * TILE); }
+  if (a > 0.12 && state.settings.art !== 'simple') {
+    ctx.fillStyle = `rgba(255,200,110,${Math.min(0.9, a * 2)})`;
+    for (const b of BUILDINGS) for (const [x, y, w, hh] of windowSpots(b, TILE)) ctx.fillRect(x, y, w, hh);
+  }
 
   // Screen-space overlays: names and bubbles stay crisp.
   ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
@@ -385,19 +433,27 @@ function drawPerson(p, now) {
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath(); ctx.ellipse(cx, cy + 6, 5, 2, 0, 0, 7); ctx.fill();
   if (p === state.selected) { ctx.strokeStyle = '#f0b45a'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(cx, cy + 6, 7, 3, 0, 0, 7); ctx.stroke(); }
+  if (state.settings.art !== 'simple') {
+    const f = state.faces.get(p.id) || { dir: 'down', x: p.x, y: p.y };
+    f.dir = facing(p.x - f.x, p.y - f.y, f.dir); f.x = p.x; f.y = p.y;
+    state.faces.set(p.id, f);
+    const step = moving && !state.settings.reducedMotion ? Math.floor(now / 160 + hashStr(p.id) % 3) % 2 : 0;
+    ctx.drawImage(spriteCanvas(p, p.asleep ? 'down' : f.dir, step), Math.round(cx - SPRITE_W / 2), Math.round(cy + 7 - SPRITE_H));
+  } else {
   const body = p.isPlayer ? '#f0b45a' : p.color;
   ctx.fillStyle = '#2a1e14'; ctx.fillRect(cx - 4.5, cy - 3.5 + bob, 9, 9);
   ctx.fillStyle = body; ctx.fillRect(cx - 4, cy - 3 + bob, 8, 8);
   ctx.fillStyle = p.isPlayer ? '#e8b896' : SKIN[hashStr(p.id) % SKIN.length];
   ctx.beginPath(); ctx.arc(cx, cy - 6 + bob, 3.6, 0, 7); ctx.fill();
   if (p.isPlayer) { ctx.fillStyle = '#6a3a1a'; ctx.fillRect(cx - 4, cy - 10 + bob, 8, 2); ctx.fillRect(cx - 2, cy - 12 + bob, 4, 2); }
+  }
   if (p.asleep) { ctx.fillStyle = '#f1e6d2'; ctx.font = '6px sans-serif'; ctx.fillText('z', cx + 5, cy - 9); }
   if (p.isPlayer || !state.settings.showMarkers) return;
   const flash = state.flashes.get(p.id);
   const lane = p.thinking || (flash && flash.until > now ? flash.lane : null);
   if (!lane) return;
   const pulse = p.thinking && !state.settings.reducedMotion ? 0.55 + 0.45 * Math.sin(now / 110) : 1;
-  const my = cy - 14 + bob;
+  const my = cy - (state.settings.art !== 'simple' ? 15 : 14) + bob;
   ctx.globalAlpha = pulse;
   if (lane === 'fast') { ctx.fillStyle = '#3fd0ff'; ctx.beginPath(); ctx.arc(cx, my, 2.4, 0, 7); ctx.fill(); }
   else { ctx.fillStyle = '#ff5ad9'; ctx.beginPath(); ctx.moveTo(cx, my - 3.4); ctx.lineTo(cx + 3.4, my); ctx.lineTo(cx, my + 3.4); ctx.lineTo(cx - 3.4, my); ctx.closePath(); ctx.fill(); }
@@ -457,7 +513,7 @@ function loop(now) {
   }
   draw(now);
   if (sim) drawTimeline($('#timeline'), sim);
-  if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); }
+  if (sim && now - state.lastPanel > 250) { state.lastPanel = now; refreshHud(); refreshPanel(); sound.setPart(partOfDay(sim.hour(), { meeting: sim.meeting.phase !== 'none', over: !!sim.gameOver })); }
   requestAnimationFrame(loop);
 }
 
@@ -637,7 +693,7 @@ function renderInspect(sim) {
   const [sus, lvl] = topSuspect(v);
   const inv = Object.entries(v.inventory).filter(([, n]) => n > 0).map(([g, n]) => `${n} ${g}`).join(', ') || 'nothing';
   $('#tab-inspect').innerHTML = `
-    <h3 style="margin-top:0">${esc(v.name)}</h3>
+    <div class="inspect-head"><span id="inspectFace"></span><h3 style="margin:0">${esc(v.name)}</h3></div>
     <dl class="kv"><dt>Role</dt><dd>${esc(v.role)}</dd><dt>Mood</dt><dd>${v.mood > 0.3 ? 'cheerful' : v.mood < -0.3 ? 'sour' : 'steady'}</dd>
     <dt>Thinks of you</dt><dd>${opinionWord(sim.opinion(v, sim.player))} (${Math.round(sim.opinion(v, sim.player))})</dd>
     <dt>Leaning</dt><dd>${v.lean > 0.25 ? 'your way' : v.lean > 0.05 ? 'warming to you' : 'undecided'}</dd>
@@ -653,6 +709,9 @@ function renderInspect(sim) {
     <div class="small muted">${sim.weather === 'rain' ? 'Rain today: people who’d stand outside go to the tavern. ' : ''}Now at ${esc(sim.placeName(sim.whereIs(v)))}.</div>
     <button id="findBtn">Walk to ${esc(v.first)}</button>
     <h3>Remembers</h3>${v.memory.slice(-6).reverse().map((m) => `<div class="small">${esc(m)}</div>`).join('') || '<div class="small muted">Nothing yet.</div>'}`;
+  const expr = expressionFor(sim, v);
+  $('#inspectFace').replaceChildren(portraitCanvas(v, expr, 3));
+  $('#inspectFace').title = `${v.first} looks ${EXPRESSION_WORD[expr]}`;
   $('#findBtn').onclick = () => { if (!sim.walkPlayerTo(Math.round(v.x), Math.round(v.y) + 1)) sim.walkPlayerTo(Math.round(v.x), Math.round(v.y)); };
 }
 
@@ -674,6 +733,10 @@ function renderSettings() {
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
     seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
+    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], 'Look', 'All drawn by code, no image files.') +
+    seg('music', [[0, 'Off'], [0.4, 'Quiet'], [0.8, 'Normal']], 'Music', 'Changes with the time of day and during the meeting.') +
+    seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], 'Sound effects') +
+    seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], 'Villager voices', voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
     (state.features?.analytics ? seg('shareStats', [[true, 'Share'], [false, 'Don’t share']], 'Anonymous play stats', 'How long games last, which endings people reach and where they stop. No names, nothing you type. Off if your browser asks sites not to track.') : '') +
     `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>`;
   $('#tab-settings').querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
@@ -684,6 +747,9 @@ function renderSettings() {
     st[key] = v;
     if (sim) { sim.settings[key] = v; if (key === 'provider') sim.capReached = false; }
     if (key === 'textSize') document.documentElement.style.setProperty('--fs', `${14 * v}px`);
+    if (key === 'art' && sim) prerender(sim);
+    if (key === 'music' || key === 'sfx') { sound.unlock(); sound.apply(); if (key === 'sfx') sound.play('blip'); }
+    if (key === 'voices' && v === 'off') voices.stop();
     document.body.classList.toggle('reduced', !!st.reducedMotion);
     renderSettings();
   }));
@@ -701,7 +767,7 @@ function openTalk(v) {
   state.selected = v;
   $('#talkName').textContent = v.name;
   $('#talkRole').textContent = v.role;
-  $('#talkFeel').textContent = `Thinks you’re ${opinionWord(sim.opinion(v, sim.player))}`;
+  refreshTalkFace();
   const acts = [
     ['chat', 'Chat'], ['ask_news', 'Ask for news'], ['spread', 'Tell them…'], ['plead', `Ask for support`],
     ['gift', 'Give 3 coins'], ...(v.makes ? [['buy', `Buy ${v.makes}`]] : []), ['say', 'Say…'],
@@ -715,7 +781,39 @@ function openTalk(v) {
   $('#talkSub').hidden = true;
   $('#talk').hidden = false;
 }
-function closeTalk() { state.talkWith = null; $('#talk').hidden = true; }
+function closeTalk() { state.talkWith = null; $('#talk').hidden = true; listener?.stop(); }
+
+// Add-on 17: the face of whoever you're talking to, updated after each reply.
+function refreshTalkFace() {
+  const sim = state.sim, v = state.talkWith;
+  if (!v || !sim) return;
+  const expr = expressionFor(sim, v);
+  const box = $('#talkFace');
+  if (box && box.dataset.k !== v.id + expr) {
+    box.dataset.k = v.id + expr;
+    box.replaceChildren(portraitCanvas(v, expr, 3));
+    box.title = `${v.first} looks ${EXPRESSION_WORD[expr]}`;
+  }
+  $('#talkFeel').textContent = `Looks ${EXPRESSION_WORD[expr]} · thinks you’re ${opinionWord(sim.opinion(v, sim.player))}`;
+}
+
+// Add-on 19: say your line out loud. The words land in the Say box for you to check.
+let listener = null;
+function wireMic() {
+  const btn = $('#micBtn');
+  if (!btn) return;
+  if (!canListen(window)) { btn.hidden = true; return; }
+  listener ||= createListener({
+    lang: state.settings.lang === 'es' ? 'es-ES' : 'en-US',
+    onText: (text, final) => { const box = $('#sayText'); if (box) { box.value = text.slice(0, 120); if (final) box.focus(); } },
+    onState: (s, why) => {
+      const b = $('#micBtn');
+      if (b) { b.classList.toggle('on', s === 'listening'); b.textContent = s === 'listening' ? 'Listening…' : 'Speak'; }
+      if (s === 'error' && why === 'not-allowed') toast('Hamlet can’t hear you: the browser blocked the microphone.', 'warn');
+    },
+  });
+  btn.onclick = () => (listener.on ? listener.stop() : listener.start());
+}
 
 function talkAct(act) {
   const sim = state.sim;
@@ -734,8 +832,9 @@ function talkAct(act) {
     return;
   }
   if (act === 'say') {
-    sub.innerHTML = `<input id="sayText" maxlength="120" placeholder="Say something to ${esc(v.first)}…" autocomplete="off"><button id="sayBtn" class="primary">Say</button>`;
+    sub.innerHTML = `<input id="sayText" maxlength="120" placeholder="Say something to ${esc(v.first)}…" autocomplete="off"><button id="micBtn" title="Speak instead of typing">Speak</button><button id="sayBtn" class="primary">Say</button>`;
     sub.hidden = false;
+    wireMic();
     const go = () => { const t = $('#sayText').value.trim(); if (t) doAct('say', { text: t }); };
     $('#sayBtn').onclick = go;
     $('#sayText').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') go(); };
@@ -750,6 +849,7 @@ function doAct(act, payload) {
   const v = state.talkWith;
   const r = sim.playerAction(act, { villagerId: v.id, ...payload });
   if (!r.ok) toast(r.why, 'warn');
+  else sound.play(act === 'gift' || act === 'buy' ? 'coin' : 'blip');
   $('#talkSub').hidden = true;
 }
 

@@ -105,6 +105,14 @@ The browser sends nothing to a static host or when it's offline.
 - **Save codes.** Instead of a sign-in: Settings > Save to a code stores your game on the server under a code like `oak-river-lamp-wren-42`. Type it on the start screen of any device to carry on. Codes last 30 days; anyone with the code can load the game.
 - **Tests on every push.** `.github/workflows/test.yml` runs the tests on Node 20 and 22, a whole headless game, a small load test and a scan for committed keys.
 
+- **Pixel-art village.** Grass with flowers, cobbles, shingled roofs, stone and timber walls, chimneys, trees, stalls and the well, plus a sprite for every villager with their trade's clothes (the baker's cap and apron, the priest's robe, the farmer's straw hat), four facing directions and a walking step. Windows light up at night. Settings > Look switches back to simple shapes.
+- **Portraits with expressions.** The talk box and the Villager tab show a face for each villager: pleased, steady, worried, cross, calculating or asleep, from their mood and what they think of you, so it changes as you talk. Faces never give away the thief.
+- **Villager voices.** Your browser's own speech reads villagers' lines aloud, each with their own pitch and pace. Settings: off, only who you're talking to (default), or everyone near you. Free and on your device; no voice service is called.
+- **Talk out loud.** In "Say…", Speak listens through the browser's speech recognition and puts your words in the box for you to check before sending. The usual typing guard applies. The button hides where the browser can't listen (Chrome, Edge and Safari can).
+- **Music and sound.** Music made in the browser with Web Audio changes with dawn, day, evening, night and the meeting, and never quite loops. Sounds for talk nearby, coins, news learned, votes, the meeting bell, a new day and the ending. Settings has volume for each, and nothing plays until your first tap.
+
+All of these are made in code: no image, audio or voice files, and no paid generation. AI-made art or voices (for example a hosted image or voice model) would cost credits, so they wait for the owner's yes.
+
 ## Layout
 
 ```
@@ -113,7 +121,8 @@ web/            the game (static, ES modules, no build step)
                 village life (weather, favours, lies, endings, codes, editors)
   main.js       drawing, input and panels
   ui/           router timeline, what-if replay, recap card, phone stick, install,
-                relationship web, journal, villager and errand editors
+                relationship web, journal, villager and errand editors,
+                pixel sprites, portraits, voices, mic and music
   sw.js         offline cache for demo mode
 server/         game server, /api/think proxy, admin page, logs, play stats, save codes
 tools/          headless runner, session report, icon maker, load test, deploy, sw list

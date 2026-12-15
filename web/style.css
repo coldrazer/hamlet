@@ -286,3 +286,11 @@ canvas.web-big { width: 100%; height: min(70vh, 640px); display: block; }
   #view { height: calc(100% - 54px); }
   body.talking #view { height: 100%; }
 }
+
+/* ---------- Low-poly 3D town (PR 9) ---------- */
+#view3d { display: none; position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - 54px); }
+body.look3d #view3d { display: block; }
+#view { position: relative; z-index: 1; }
+body.look3d #view { background: transparent; }
+@media (max-width: 860px) { body.talking.look3d #view3d { height: 100%; } }
+body.chroma #view3d { visibility: hidden; }

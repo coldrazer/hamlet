@@ -58,6 +58,8 @@ const unlockAudio = () => sound.unlock();
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, unlockAudio, { passive: true });
 let lastBlip = 0;
 
+let town3d = null, town3dState = 'off'; // PR 9: the 3D town view, see setLook()
+
 // Add-ons 43 and 44: apply the player's look settings to the page.
 function applyLook() {
   const st = state.settings;
@@ -68,6 +70,7 @@ function applyLook() {
   document.body.classList.toggle('reduced', !!st.reducedMotion);
   document.body.classList.toggle('contrast', st.colors === 'contrast');
   applyStatic(document, st.lang || 'en');
+  setLook();
 }
 
 // Add-on 44: a quiet line for screen readers, and the last thing said near you.
@@ -295,6 +298,36 @@ const canvas = $('#view');
 const ctx = canvas.getContext('2d');
 let ground = null;
 
+// PR 9: the low-poly 3D town. three.js loads only when this look is picked;
+// until it is ready (or if WebGL is missing) the pixel map keeps drawing.
+function setLook() {
+  const want = state.settings.art === '3d';
+  if (want && town3dState === 'off') {
+    town3dState = 'loading';
+    Promise.all([import('./vendor/three.module.min.js'), import('./ui/town3d.js')]).then(([THREE, mod]) => {
+      town3d = mod.createTown3d(THREE, { canvas: document.querySelector('#view3d'), phone: matchMedia('(max-width: 860px)').matches });
+      if (!town3d) throw new Error('no WebGL');
+      town3d.PERSON_H = mod.PERSON_H;
+      state.town3d = town3d;
+      town3dState = 'ready';
+      document.body.classList.toggle('look3d', state.settings.art === '3d');
+    }).catch(() => {
+      town3dState = 'failed';
+      state.settings.art = 'pixel';
+      savePrefs(store, state.settings);
+      if (state.sim) prerender(state.sim);
+      toast('3D isn’t available on this device, so the town stays in pixel art.');
+    });
+  }
+  document.body.classList.toggle('look3d', want && town3dState === 'ready');
+}
+const use3d = () => state.settings.art === '3d' && town3dState === 'ready' && !!town3d;
+function laneOf(p, now) {
+  if (p.isPlayer || !state.settings.showMarkers) return null;
+  const flash = state.flashes.get(p.id);
+  return p.thinking || (flash && flash.until > now ? flash.lane : null);
+}
+
 function prerender(sim) {
   ground = document.createElement('canvas');
   ground.width = W * TILE;
@@ -380,6 +413,20 @@ function camera() {
     canvas.width = Math.round(r.width * dpr);
     canvas.height = Math.round(r.height * dpr);
   }
+  if (use3d() && town3d.size) {
+    // Overlays (names, bubbles, ripples) are placed by projecting from the 3D camera.
+    const v = town3d;
+    const t = v.target || [state.sim.player.x + 0.5, state.sim.player.y + 0.5];
+    const foot = v.project(t[0] - 0.5, t[1] - 0.5, 0), head = v.project(t[0] - 0.5, t[1] - 0.5, v.PERSON_H);
+    return {
+      three: true, dpr, w: r.width, h: r.height, ox: 0, oy: 0,
+      scale: Math.max(0.5, (foot[1] - head[1]) / 16),
+      project: (x, y, hh = 0) => v.project(x, y, hh),
+      head: (x, y) => { const q = v.project(x, y, v.PERSON_H + 0.12); return [q[0], q[1]]; },
+      unproject: (sx, sy) => v.unproject(sx, sy),
+      pick: (sx, sy, people) => v.pick(sx, sy, people),
+    };
+  }
   const worldW = W * TILE, worldH = H * TILE;
   const fit = Math.min(r.width / worldW, r.height / worldH);
   let scale = fit, ox, oy;
@@ -401,11 +448,12 @@ function camera() {
   return { scale, ox, oy, dpr, w: r.width, h: r.height };
 }
 
-function toScreen(cam, x, y) { return [cam.ox + (x * TILE + 8) * cam.scale, cam.oy + (y * TILE + 8) * cam.scale]; }
+function toScreen(cam, x, y) { if (cam.three) { const q = cam.project(x, y); return [q[0], q[1]]; } return [cam.ox + (x * TILE + 8) * cam.scale, cam.oy + (y * TILE + 8) * cam.scale]; }
 
 function draw(now) {
   const sim = state.sim;
   if (!sim || !ground) return;
+  if (use3d()) return draw3d(now);
   const cam = camera();
   ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
   ctx.fillStyle = '#0e0c09';
@@ -419,7 +467,7 @@ function draw(now) {
     const t = now / 600;
     for (let y = 0; y < H; y++) { const x = 36 + Math.round(1.2 * Math.sin(y / 3.5)); if (y === 15 || y === 24) continue; ctx.fillRect((x - 1) * TILE + ((t * 8 + y * 5) % 40), y * TILE + 6, 6, 1); }
   }
-  drawRipples(sim);
+  drawRipples(sim, (x, y) => [x * TILE + 8, y * TILE + 4], 1);
   // People, sorted by y.
   const people = [...sim.villagers, ...(state.spectator ? [] : [sim.player]), ...(sim.companion ? [sim.companion] : [])].sort((a, b) => a.y - b.y);
   for (const p of people) drawPerson(p, now);
@@ -435,11 +483,32 @@ function draw(now) {
     for (const b of BUILDINGS) for (const [x, y, w, hh] of windowSpots(b, TILE)) ctx.fillRect(x, y, w, hh);
   }
 
-  // Screen-space overlays: names and bubbles stay crisp.
+  drawOverlays(sim, cam);
+}
+
+function draw3d(now) {
+  const sim = state.sim;
+  const r = canvas.getBoundingClientRect();
+  const spot = state.spectator ? focusPoint(sim, state.focus) : null;
+  town3d.render(sim, {
+    settings: state.settings, zoom: state.zoom, selected: state.selected, spectator: state.spectator,
+    focusPoint: spot ? [spot.x + 0.5, spot.y + 0.5] : null, laneOf, colors,
+  }, now, { w: r.width, h: r.height });
+  const cam = camera();
+  ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
+  ctx.clearRect(0, 0, cam.w, cam.h);
+  drawRipples(sim, (x, y) => cam.project(x, y, 0.75).slice(0, 2), cam.scale);
+  drawOverlays(sim, cam);
+}
+
+// Screen-space overlays: names and bubbles stay crisp (both looks).
+function drawOverlays(sim, cam) {
   ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
   const fs = Math.round(11 * (state.settings.textSize || 1));
   ctx.font = `${fs}px ui-rounded, system-ui, sans-serif`;
   ctx.textAlign = 'center';
+  // Over the bright 3D ground, labels need a dark halo to stay readable.
+  if (cam.three) { ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 3; }
   if (cam.scale >= 1.3) {
     ctx.fillStyle = 'rgba(241,230,210,0.55)';
     for (const b of BUILDINGS) { const [sx, sy] = toScreen(cam, b.x + b.w / 2 - 0.5, b.y + b.h - 0.2); if (b.id.startsWith('cott')) continue; ctx.fillText(b.name, sx, sy); }
@@ -454,26 +523,27 @@ function draw(now) {
     ctx.fillStyle = v === near ? '#f0b45a' : lit ? '#f1e6d2' : 'rgba(241,230,210,0.6)';
     ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
   }
+  ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
   for (const box of layoutBubbles(cam, fs)) paintBubble(box);
 }
 
 // Gossip ripples: an arc from teller to listener that fades in 2.5 s.
-function drawRipples(sim) {
+function drawRipples(sim, pt, k) {
   if (!state.settings.showMarkers) return;
   for (const r of sim.ripples) {
     const age = sim.clock - r.t;
     if (age > 2.5 || age < 0) continue;
     const a = 1 - age / 2.5;
-    const x1 = r.fx * TILE + 8, y1 = r.fy * TILE + 4, x2 = r.tx * TILE + 8, y2 = r.ty * TILE + 4;
-    const mx = (x1 + x2) / 2, my = Math.min(y1, y2) - 12 - Math.hypot(x2 - x1, y2 - y1) * 0.25;
+    const [x1, y1] = pt(r.fx, r.fy), [x2, y2] = pt(r.tx, r.ty);
+    const mx = (x1 + x2) / 2, my = Math.min(y1, y2) - 12 * k - Math.hypot(x2 - x1, y2 - y1) * 0.25;
     ctx.strokeStyle = r.theft ? `rgba(255,90,90,${a})` : r.s < 0 ? `rgba(240,140,80,${a})` : r.s > 0 ? `rgba(140,220,140,${a})` : `rgba(241,230,210,${a * 0.8})`;
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([3, 2]);
+    ctx.lineWidth = 1.2 * Math.max(1, k * 0.6);
+    ctx.setLineDash([3 * k, 2 * k]);
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(mx, my, x2, y2); ctx.stroke();
     ctx.setLineDash([]);
     const t = Math.min(1, age / 0.8);
     const px = (1 - t) * (1 - t) * x1 + 2 * (1 - t) * t * mx + t * t * x2, py = (1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * my + t * t * y2;
-    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(px, py, 1.8, 0, 7); ctx.fill();
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(px, py, 1.8 * Math.max(1, k * 0.6), 0, 7); ctx.fill();
   }
 }
 
@@ -566,7 +636,7 @@ function layoutBubbles(cam, fs) {
     if (line && lines.length < 3) lines.push(line);
     const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 14;
     const bh = lines.length * lh + 8;
-    const sy = sy0 - 16 * cam.scale - 6;
+    const sy = cam.three ? cam.head(who.x, who.y)[1] - 6 : sy0 - 16 * cam.scale - 6;
     boxes.push({ b, sx, lines, lh, w: bw, h: bh, x: sx - bw / 2, y: Math.max(4, sy - bh), rank: bubbleRank(b, sim, info) });
   }
   boxes.sort((a, z) => a.rank - z.rank);
@@ -861,7 +931,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], tr('set.sfx')) +
     seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], tr('set.voices'), voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
     head(tr('set.seeing')) +
-    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes']], tr('set.art'), 'All drawn by code, no image files.') +
+    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes'], ['3d', 'Low-poly 3D']], tr('set.art'), 'All drawn by code, no image or model files. 3D needs WebGL and falls back to pixel art without it.') +
     seg('colors', [['default', 'Standard'], ['cb', 'Colour-blind safe'], ['contrast', 'High contrast']], tr('set.colors'), 'Lanes also differ by shape: circle for fast, diamond for strong.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], tr('set.motion')) +
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], tr('set.markers'), 'Circle = fast lane, diamond = strong lane.') +
@@ -889,6 +959,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     if (key in PREFS) savePrefs(store, st);
     applyLook();
     if (key === 'art' && sim) prerender(sim);
+    if (key === 'art') setLook();
     if (key === 'music' || key === 'sfx') { sound.unlock(); sound.apply(); if (key === 'sfx') sound.play('blip'); }
     if (key === 'voices' && v === 'off') voices.stop();
     renderSettings(target, { dialog });
@@ -1128,10 +1199,17 @@ function wireInput() {
     if (!sim) return;
     const cam = camera();
     const r = canvas.getBoundingClientRect();
-    const wx = ((e.clientX - r.left - cam.ox) / cam.scale - 8) / TILE;
-    const wy = ((e.clientY - r.top - cam.oy) / cam.scale - 8) / TILE;
-    let hit = null, hd = 1.1;
-    for (const v of sim.villagers) { const d = Math.hypot(v.x - wx, v.y - wy + 0.3); if (d < hd) { hd = d; hit = v; } }
+    let wx, wy, hit = null, hd = 1.1;
+    if (cam.three) {
+      const g = cam.unproject(e.clientX - r.left, e.clientY - r.top);
+      if (!g) return;
+      [wx, wy] = g;
+      hit = cam.pick(e.clientX - r.left, e.clientY - r.top, sim.villagers);
+    } else {
+      wx = ((e.clientX - r.left - cam.ox) / cam.scale - 8) / TILE;
+      wy = ((e.clientY - r.top - cam.oy) / cam.scale - 8) / TILE;
+      for (const v of sim.villagers) { const d = Math.hypot(v.x - wx, v.y - wy + 0.3); if (d < hd) { hd = d; hit = v; } }
+    }
     if (hit) {
       state.selected = hit;
       if (sim.distTo(hit, sim.player) <= 3) openTalk(hit);

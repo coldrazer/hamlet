@@ -121,6 +121,8 @@ The browser sends nothing to a static host or when it's offline.
 - **Two players on one keyboard.** Tick "Two players" on the start screen and a friend joins in blue: they walk with I J K L and talk with O, from the same talk box. You share one purse and one reputation, and the villagers see you as one party. A rival mode, where each player has their own standing, would need separate opinions in the simulation and isn't built. The phone stick drives the first player only.
 - **Spanish.** Settings > Language switches the screens, buttons, talk box, tutorial and end screen to Spanish. In live games the villagers are asked to answer in Spanish (the game keeps the JSON keys, names and vote options as they are, so routing and votes still work), and voices pick a Spanish browser voice. Demo-mode lines, villager trades and errand titles stay in English. The out-of-character guard knows Spanish too.
 
+- **Low-poly 3D town.** Settings > Look > Low-poly 3D draws the same village in 3D: timber houses with gabled roofs, the chapel spire, a turning water wheel and mill sails, trees, wheat, a moving river, and each villager as a small figure in their own colours. The sun crosses the sky, windows and plaza lamps light up after dark, rain falls, and festival bunting goes up. The camera follows you from above and behind; Zoom shows the whole village. Tap a villager or the ground as before. three.js (MIT, in `web/vendor/`) loads only when you pick this look; without WebGL the game stays in pixel art. Shadows are on for computers and off for phones.
+
 All of these are made in code: no image, audio or voice files, and no paid generation. AI-made art or voices (for example a hosted image or voice model) would cost credits, so they wait for the owner's yes.
 
 ## Layout
@@ -135,7 +137,9 @@ web/            the game (static, ES modules, no build step)
                 relationship web, journal, villager and errand editors,
                 pixel sprites, portraits, voices, mic and music,
                 tutorial and accessibility (keys, scene text, palettes),
-                spectator camera and overlay, speech bubble layout
+                spectator camera and overlay, speech bubble layout,
+                low-poly 3D town (town3d.js)
+  vendor/       three.js r160 (MIT), loaded only for the 3D look
   sw.js         offline cache for demo mode
 server/         game server, /api/think proxy, admin page, logs, play stats, save codes,
                 daily leaderboard
@@ -150,4 +154,4 @@ All characters, places and art are original and drawn in code.
 
 ## License
 
-Apache 2.0. See LICENSE.
+Apache 2.0. See LICENSE. `web/vendor/three.module.min.js` is three.js, MIT licensed (see `web/vendor/three.LICENSE`).

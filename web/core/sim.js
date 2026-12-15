@@ -23,6 +23,16 @@ const ASLEEP = [15, 20];
 const WALK = 2.6; // tiles per second
 const PLAYER_SPEED = 4;
 
+// One stroll stream per villager, kept beside the sim (not on the villager) so
+// saved games stay plain data.
+const STROLLS = new WeakMap();
+function strollRng(sim, v) {
+  let m = STROLLS.get(sim);
+  if (!m) STROLLS.set(sim, (m = new Map()));
+  if (!m.has(v.id)) m.set(v.id, makeRng(hashStr(v.id) ^ sim.seed));
+  return m.get(v.id);
+}
+
 export class Sim {
   constructor(opts = {}) {
     this.seed = opts.seed ?? DEMO_SEED;
@@ -436,6 +446,24 @@ export class Sim {
       v.goalKey = key;
       const p = this.spot(key);
       v.path = findPath(this.world, v, p) || [];
+    }
+    // From Chris's 3D build: short walks within the scheduled workplace, on a
+    // separate random stream so the village's own choices stay the same.
+    // Conversations, night and the town meeting are left undisturbed.
+    if (!v.path.length && !v.busy && !v.asleep && this.meeting.phase === 'none'
+        && hour >= 8 && hour < 20 && !v.visitor && !v.override
+        && this.clock > (v.nextStroll ??= 0.5 + hashStr(v.id) % 90 / 10)) {
+      const stroll = strollRng(this, v);
+      v.nextStroll = this.clock + stroll.range(7, 15);
+      const center = this.world.places[key];
+      if (center && !this.bubbles.some((b) => b.who === v.id)) {
+        for (let i = 0; i < 6; i++) {
+          const dest = nearbyFree(this.world, center.x, center.y, stroll, key === 'fields' || key === 'plaza' ? 3 : 2);
+          if (this.distTo(v, dest) < 1.5 || this.distTo(this.player, dest) < 1 || this.villagers.some((o) => this.distTo(o, dest) < 0.9)) continue;
+          const route = findPath(this.world, v, dest);
+          if (route && route.length <= 5) { v.path = route; break; }
+        }
+      }
     }
     this.followPath(v, WALK * sdt);
   }

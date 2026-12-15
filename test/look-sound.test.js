@@ -152,7 +152,7 @@ test('20: the music follows the time of day and the meeting', () => {
 });
 
 test('16-20: settings have defaults and the page offers them', () => {
-  assert.equal(DEFAULT_SETTINGS.art, 'pixel');
+  assert.equal(DEFAULT_SETTINGS.art, 'village'); // Chris's 3D village is the default look; pixel art is the fallback
   assert.equal(DEFAULT_SETTINGS.voices, 'talk');
   assert.ok(DEFAULT_SETTINGS.music > 0 && DEFAULT_SETTINGS.sfx > 0);
   const main = readFileSync(new URL('../web/main.js', import.meta.url), 'utf8');

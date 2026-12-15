@@ -295,6 +295,14 @@ body.look3d #view { background: transparent; }
 @media (max-width: 860px) { body.talking.look3d #view3d { height: 100%; } }
 body.chroma #view3d { visibility: hidden; }
 
+/* ---------- Village 3D (Chris's build, default look) ---------- */
+#village3d { display: none; position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - 54px); touch-action: none; }
+body.lookVillage #village3d { display: block; }
+body.lookVillage #view3d { display: none; }
+body.lookVillage #view { background: transparent; touch-action: none; }
+@media (max-width: 860px) { body.talking.lookVillage #village3d { height: 100%; } }
+body.chroma #village3d { visibility: hidden; }
+
 /* ---------- PR 10: town map screen ---------- */
 #editor.map-open .card { max-width: 980px; }
 canvas.town-map { display: block; width: 100%; aspect-ratio: 48 / 30; max-height: 68vh; border-radius: 10px; border: 1px solid var(--line); background: #e9dcc0; cursor: pointer; touch-action: manipulation; }

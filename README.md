@@ -48,14 +48,24 @@ Nexus has no documented API field for effort (checked Dec 14). Hamlet applies ef
 
 Enforced on the server: $2 per session, $3 per hour across all sessions, 240 calls a minute. `PUBLIC_DEMO=1` lowers the session cap to $1. Past a cap the village keeps running on simulated replies.
 
+## Features beyond the core game
+
+- **Villagers remember you.** At nightfall every villager you dealt with that day thinks back on it (one cheap fast-lane call each) and keeps a short note. The note goes into their prompt the next day, and the Villager tab shows it under "Remembers about you".
+- **Router timeline.** A strip under the map shows the last minute of thoughts: circles are fast lane, diamonds strong lane, height is the importance score, the dashed line is the bar for the strong lane, and gold rings mark escalations.
+- **What-if replay.** Tap a dot on the timeline, or "What if?" in the Router tab, to ask the other lane the same question. You see both answers side by side with model, time and cost. The village keeps the original answer, and the replay's cost is counted in the session spend.
+- **Phone controls and offline install.** On touch screens a thumb stick appears; tapping the map still walks. The page installs as an app (manifest + service worker) and plays offline in demo mode. Icons are drawn in code by `tools/make-icons.mjs`.
+- **Recap card.** The end screen draws a 1200×630 card with the errand, the result, your key moves and the routing numbers, with Download, Share and Copy summary buttons.
+
 ## Layout
 
 ```
 web/            the game (static, ES modules, no build step)
   core/         simulation, router, villagers, errands, providers, metrics
   main.js       drawing, input and panels
+  ui/           router timeline, what-if replay, recap card, phone stick, install
+  sw.js         offline cache for demo mode
 server/         static server and the /api/think proxy to Fireworks
-tools/          headless runner and session report
+tools/          headless runner, session report, icon maker
 test/           node:test suites
 config/         optional overrides (copy hamlet.config.example.json)
 ```

@@ -27,7 +27,7 @@ select, input { background: var(--panel2); border: 1px solid var(--line); border
 
 #layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: calc(100vh - 49px); height: calc(100dvh - 49px); }
 #stage { position: relative; overflow: hidden; background: #0e0c09; touch-action: none; }
-#view { display: block; width: 100%; height: 100%; image-rendering: pixelated; cursor: pointer; }
+#view { display: block; width: 100%; height: calc(100% - 54px); image-rendering: pixelated; cursor: pointer; }
 #panel { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 #tabs { display: flex; gap: 2px; padding: 6px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 #tabs button { border: none; background: transparent; padding: 6px 8px; color: var(--muted); white-space: nowrap; }
@@ -118,3 +118,23 @@ h3 { margin: 14px 0 6px; font-size: 0.95em; color: var(--accent); }
   .spend { margin-left: 0; }
   .meters { order: 5; width: 100%; }
 }
+
+/* router timeline, what-if, phone stick, recap */
+#timeline { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 54px; display: block; cursor: pointer; border-top: 1px solid var(--line); }
+#talk { bottom: 66px; }
+#talkHint { bottom: 66px; }
+#stick { position: absolute; left: 14px; bottom: 68px; width: 108px; height: 108px; border-radius: 50%; background: rgba(34, 29, 23, 0.6); border: 1px solid var(--line); touch-action: none; }
+#stick[hidden] { display: none; }
+#stickKnob { position: absolute; left: 34px; top: 34px; width: 40px; height: 40px; border-radius: 50%; background: var(--accent); opacity: 0.85; pointer-events: none; }
+.wi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+.wi-side { background: var(--panel2); border-radius: 10px; padding: 10px; border-top: 3px solid var(--line); min-height: 110px; }
+.wi-side.fast { border-top-color: var(--fast); } .wi-side.strong { border-top-color: var(--strong); }
+.wi-title { font-weight: 700; margin-bottom: 4px; }
+.wi-model { font-size: 0.8em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wi-side blockquote { margin: 8px 0 4px; font-style: italic; }
+.card .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.log .wi { margin-left: 6px; padding: 1px 7px; font-size: 0.78em; }
+#recap { margin: 0 0 14px; }
+#recap img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; margin-bottom: 8px; }
+.endcard { max-width: 640px; }
+@media (max-width: 600px) { .wi-grid { grid-template-columns: 1fr; } }

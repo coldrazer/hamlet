@@ -7,6 +7,10 @@
 <meta name="claude:search" content="A playable top-down village game where twenty AI villagers gossip, trade, hold grudges and vote at a town meeting. You walk the village, talk to villagers and try to win the vote for your errand. A side panel shows which model each villager used, how long it took and what it cost, with lane markers over their heads. Think village life sim, social deduction or AI town.">
 <meta name="description" content="A village where 20 AI characters think in real time, routed through Fireworks Nexus Auto.">
 <link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#17140f">
 </head>
 <body>
 <header id="hud">
@@ -19,6 +23,7 @@
     <button id="pauseBtn" title="Pause (P)">Pause</button>
     <button id="speedBtn" title="Game speed">1×</button>
     <button id="zoomBtn" title="Zoom">Zoom</button>
+    <button id="installBtn" hidden title="Install Hamlet to play offline">Install</button>
   </div>
 </header>
 
@@ -37,6 +42,8 @@
       <div class="talk-sub" id="talkSub" hidden></div>
     </div>
     <button id="talkHint" hidden>Talk</button>
+    <div id="stick" hidden aria-label="Walk"><div id="stickKnob"></div></div>
+    <canvas id="timeline" aria-label="Router timeline: the last minute of villager thoughts"></canvas>
   </section>
 
   <aside id="panel">
@@ -75,11 +82,26 @@
 </div>
 
 <div id="endScreen" class="overlay" hidden>
-  <div class="card">
+  <div class="card endcard">
     <h1 id="endTitle"></h1>
     <p id="endReason"></p>
     <div id="endStats"></div>
+    <div id="recap">
+      <img id="recapImg" alt="Recap card for this game">
+      <canvas id="recapCanvas" hidden></canvas>
+      <div class="row"><button id="recapDownload">Download card</button><button id="recapShare">Share</button><button id="recapCopy">Copy summary</button></div>
+    </div>
     <button id="againBtn" class="primary">Play again</button>
+  </div>
+</div>
+
+<div id="whatIf" class="overlay" hidden>
+  <div class="card wide">
+    <h2 style="margin-top:0">What if the other lane had answered?</h2>
+    <p class="small" id="wiHead"></p>
+    <div class="wi-grid"><div id="wiOrig"></div><div id="wiOther"></div></div>
+    <p class="small muted" id="wiVerdict"></p>
+    <div class="row"><button id="wiAgain">Ask again</button><button id="wiClose" class="primary">Back to the village</button></div>
   </div>
 </div>
 

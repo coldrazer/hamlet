@@ -28,6 +28,8 @@ export class Sim {
     this.settings = { ...DEFAULT_SETTINGS, ...(opts.settings || {}) };
     this.config = { ...DEFAULT_CONFIG, ...(opts.config || {}) };
     this.demo = new DemoProvider(this.seed);
+    this.whatIfDemo = new DemoProvider(this.seed + 7); // replays never disturb the village's own dice
+    this.playerMoves = []; // [{ at, text, kind }] for the recap card
     this.provider = opts.provider || null; // live provider, if any
     this.metrics = new Metrics();
     this.world = buildWorld(this.seed);
@@ -233,6 +235,16 @@ export class Sim {
     const d = this.day();
     this.time = d * 1440 + DAY_START;
     this.chronicle(`Night falls on Day ${d}. Day ${d + 1} begins.`, 'beat');
+    // Each villager who dealt with the stranger today writes a private note
+    // on them, which goes into every prompt from tomorrow on.
+    for (const v of this.villagers) {
+      if (!v.playerToday.length) continue;
+      const plan = { intent: 'reflect', forced: true, day: d };
+      const extra = { ctx: { playerLog: v.playerToday.slice(-8), reflectDay: d } };
+      v.playerToday = [];
+      if (v.busy) v.queued = { plan, extra };
+      else this.think(v, plan, extra);
+    }
     this.tension *= 0.85;
     for (const v of this.villagers) {
       const p = this.spot(v.home);
@@ -406,7 +418,7 @@ export class Sim {
     v.busy = true;
     v.thinking = r.lane;
     v.thinkStarted = this.clock;
-    const entry = { id: ++this.routeSeq, at: this.stamp(), villager: v.id, name: v.first, intent: req.intent, lane: r.lane, score: r.score, threshold: r.threshold, bump: r.bump, parts: r.parts, reason: r.reason, model: r.model, escalated: req.escalated };
+    const entry = { id: ++this.routeSeq, t: this.clock, req, at: this.stamp(), villager: v.id, name: v.first, intent: req.intent, lane: r.lane, score: r.score, threshold: r.threshold, bump: r.bump, parts: r.parts, reason: r.reason, model: r.model, escalated: req.escalated };
     this.routerLog.push(entry);
     if (this.routerLog.length > 300) this.routerLog.shift();
     this.emit('route', entry);
@@ -465,7 +477,14 @@ export class Sim {
       return;
     }
     sanitizeAction(req, reply);
-    if (req.intent === 'vote') this.recordVote(v, reply);
+    entry.say = reply.say;
+    entry.action = reply.action;
+    if (req.intent === 'reflect') {
+      const text = String(reply.say || reply.claim || '').slice(0, 200);
+      if (text) v.playerMemory.push({ day: req.ctx.reflectDay || this.day(), text });
+      if (v.playerMemory.length > 3) v.playerMemory.shift();
+      this.emit('reflect', { who: v.first, text });
+    } else if (req.intent === 'vote') this.recordVote(v, reply);
     else {
       const out = applyReply(this, v, req, reply);
       entry.action = out.action;
@@ -515,6 +534,15 @@ export class Sim {
       extra.ctx.spreadRumor = rumor.id;
     }
     if (act === 'plead') v.pleaded = (v.pleaded || 0) + 1;
+    const note = {
+      chat: 'stopped to chat', ask_news: 'asked me for news', plead: `asked me to back them: ${this.errand.pitch}`,
+      gift: 'gave me 3 coins', buy: `wanted to buy ${plan.good || 'goods'}`, spread: `told me "${plan.playerText.replace(/, says the stranger$/, '')}"`,
+      say: `said "${(payload.text || '').slice(0, 80)}"`,
+    }[act];
+    if (note) { v.playerToday.push(note); if (v.playerToday.length > 12) v.playerToday.shift(); }
+    this.playerMove(act === 'spread' ? `Told ${v.first}: “${plan.playerText.replace(/, says the stranger$/, '')}”` : act === 'plead' ? `Asked ${v.first} for support`
+      : act === 'gift' ? `Gave ${v.first} 3 coins` : act === 'say' ? `Said to ${v.first}: “${(payload.text || '').slice(0, 60)}”` : act === 'ask_news' ? `Asked ${v.first} for news`
+      : act === 'buy' ? `Tried to buy ${plan.good} from ${v.first}` : `Chatted with ${v.first}`, act);
     v.pauseUntil = this.clock + 4;
     v.path = [];
     v.goalKey = null;
@@ -543,7 +571,36 @@ export class Sim {
       // Pleading with a grudge-holder in the peacemaker errand softens the grudge itself.
       if (this.errand.id === 'peacemaker' && yes) for (const g of v.grudges) if (g.to === 'mabel') g.weight = Math.max(0, g.weight - 0.12);
     }
+    if (req.act === 'plead' || req.act === 'spread') this.playerMove(`${v.first} ${yes ? 'was persuaded' : no ? 'turned you down' : 'heard you out'}`, yes ? 'win' : no ? 'loss' : 'note');
     this.emit('playerReply', { who: v.first, reply });
+  }
+
+  playerMove(text, kind = 'act') {
+    this.playerMoves.push({ at: this.stamp(), day: this.day(), text, kind });
+    if (this.playerMoves.length > 300) this.playerMoves.shift();
+  }
+
+  // What-if replay: the same request on another lane, side by side with what
+  // the village actually got. Nothing it says changes the village; its cost
+  // counts toward spend. Returns a promise.
+  async whatIf(entryId, lane) {
+    const e = this.routerLog.find((x) => x.id === entryId);
+    if (!e || !e.req) return { ok: false, why: 'That moment is too old to replay.' };
+    const req = { ...e.req, messages: e.req.messages.map((m) => ({ ...m })) };
+    const hint = lane === 'strong' ? [EFFORT_HINT.fast, EFFORT_HINT.strong] : [EFFORT_HINT.strong, EFFORT_HINT.fast];
+    req.messages[1].content = req.messages[1].content.replace(hint[0], hint[1]);
+    const models = this.config.models || {};
+    const model = this.settings.routing === 'auto' ? models.auto || 'auto' : models[lane] || 'auto';
+    const r = { lane, model, effort: lane === 'strong' && this.settings.effort === 'low' ? 'normal' : this.settings.effort, score: e.score, threshold: e.threshold, parts: e.parts };
+    let res;
+    try {
+      res = this.useLive() ? await this.provider.complete(req, r) : this.whatIfDemo.completeSync(req, r);
+    } catch (err) {
+      return { ok: false, why: `The replay call failed: ${err.message || err}` };
+    }
+    const rec = this.metrics.recordExtra({ at: this.clock, villager: e.villager, intent: 'replay', lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated });
+    const reply = parseReply(res.text) || {};
+    return { ok: true, lane, model: String(res.servedModel || model).split('/').pop(), latencyMs: res.latencyMs, cost: rec.cost, say: reply.say || '(no reply)', action: reply.action || 'none', simulated: res.simulated, tokens: (res.usage.completion_tokens || 0) };
   }
 
   acceptOffer() {

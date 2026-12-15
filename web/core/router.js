@@ -10,6 +10,7 @@ export const INTENT_BASE = {
   confront: 0.6,
   plot: 0.85,
   vote: 0.95,
+  reflect: 0.3,
 };
 
 export const EFFORT = { low: 0.1, normal: 0.45, high: 0.75, max: 1.0 };

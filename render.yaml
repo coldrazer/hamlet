@@ -1,0 +1,21 @@
+# Add-on 39: config for Render. Add FIREWORKS_API_KEY and ADMIN_TOKEN in the
+# dashboard as secret environment variables; never commit them.
+services:
+  - type: web
+    name: hamlet
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: PUBLIC_DEMO
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: FIREWORKS_API_KEY
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+    disk:
+      name: hamlet-data
+      mountPath: /data
+      sizeGB: 1

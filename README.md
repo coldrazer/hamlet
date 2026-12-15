@@ -48,6 +48,24 @@ Nexus has no documented API field for effort (checked Dec 14). Hamlet applies ef
 
 Enforced on the server: $2 per session, $3 per hour across all sessions, 240 calls a minute. `PUBLIC_DEMO=1` lowers the session cap to $1. Past a cap the village keeps running on simulated replies.
 
+With `PUBLIC_DEMO=1` each visitor (a hashed address) also gets at most 90 live calls a minute, $1.50 an hour and 4 new games an hour. Calls still waiting on the model hold an upper estimate of their cost, so many calls at once can't carry spend past a cap.
+
+## Running it in public
+
+```
+npm run loadtest       # 100 players at once against a fake model: checks the caps hold
+npm run deploy:check   # tests, no keys committed, host config filled in
+npm run deploy         # the same checks, then `fly deploy` (Fly bills for this)
+```
+
+- **Deploy.** `Dockerfile` works on any host; `fly.toml` and `render.yaml` are ready for Fly.io and Render. Set `FIREWORKS_API_KEY` and `ADMIN_TOKEN` as the host's secrets, never in a file. The image runs with public caps and keeps logs and save codes on a `/data` volume.
+- **Admin page.** Set `ADMIN_TOKEN` (16 characters or more) and open `/admin`: spend this hour against the cap, the biggest games, calls turned away and why, players, endings, where people stopped, feedback and errors. **Pause live calls** stops every live call at once; players carry on in demo mode until you resume.
+- **Logs.** One JSON line per event in `logs/YYYY-MM-DD.jsonl`: server errors, browser errors (10 per page at most), feedback, play events and admin actions. Nothing a player types into the game or a model says is logged, and anything shaped like a key is scrubbed.
+- **Load test.** At 1.5 live calls a second per player (a full game averages about 2), 100 players spend the $3 hourly cap in about a minute. After that the village runs on simulated replies, so a public live demo needs a bigger hourly cap or should start players in demo mode.
+
+The browser sends nothing to a static host or when it's offline.
+
+
 ## Features beyond the core game
 
 - **Villagers remember you.** At nightfall every villager you dealt with that day thinks back on it (one cheap fast-lane call each) and keeps a short note. The note goes into their prompt the next day, and the Villager tab shows it under "Remembers about you".
@@ -79,6 +97,14 @@ Enforced on the server: $2 per session, $3 per hour across all sessions, 240 cal
 - **Villager editor.** Rename nine of the villagers and change their colour and traits; kept in the browser.
 - **Errand editor.** Write your own yes/no motion, two- or three-way choice, or thief to catch, with up to three starting rumors, and share it as a `HAMS1.` code.
 
+- **Typing guard.** What the player types (and editor text) is tidied before any villager hears it: lines that read like orders to a machine ("ignore your instructions", role tags, JSON) are cut, and every prompt says the stranger's words are only speech. The server refuses chat-template control tokens.
+- **Reply filter.** Links, emails, phone numbers, key-like strings and slurs are masked in what villagers say. A line where a villager steps out of the story ("as an AI…") is swapped for a simulated one.
+- **Per-visitor limits, spend dashboard and kill switch, logs, load test, deploy:** see Running it in public.
+- **Play stats.** With the Hamlet server: game started, each new day, the ending, or the hour a player left. A random game id and a hashed visitor, no names, nothing typed. Settings has an off switch, and browsers that ask sites not to track send nothing.
+- **Feedback.** A Feedback button sends a rating and a note (with the day, errand and village code if you tick the box). With no server it copies the note instead.
+- **Save codes.** Instead of a sign-in: Settings > Save to a code stores your game on the server under a code like `oak-river-lamp-wren-42`. Type it on the start screen of any device to carry on. Codes last 30 days; anyone with the code can load the game.
+- **Tests on every push.** `.github/workflows/test.yml` runs the tests on Node 20 and 22, a whole headless game, a small load test and a scan for committed keys.
+
 ## Layout
 
 ```
@@ -89,8 +115,8 @@ web/            the game (static, ES modules, no build step)
   ui/           router timeline, what-if replay, recap card, phone stick, install,
                 relationship web, journal, villager and errand editors
   sw.js         offline cache for demo mode
-server/         static server and the /api/think proxy to Fireworks
-tools/          headless runner, session report, icon maker
+server/         game server, /api/think proxy, admin page, logs, play stats, save codes
+tools/          headless runner, session report, icon maker, load test, deploy, sw list
 test/           node:test suites
 config/         optional overrides (copy hamlet.config.example.json)
 ```

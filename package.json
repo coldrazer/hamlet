@@ -5,12 +5,17 @@
   "license": "Apache-2.0",
   "description": "A village where 20 AI villagers think in real time, routed through Fireworks Nexus Auto.",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server/server.js",
     "dev": "node server/server.js",
     "demo": "node server/server.js --demo",
     "test": "node --test test/*.test.js",
-    "sim:report": "node tools/sim-report.js"
+    "sim:report": "node tools/sim-report.js",
+    "loadtest": "node tools/loadtest.js --players 100 --seconds 30",
+    "deploy:check": "node tools/deploy.js --check",
+    "deploy": "node tools/deploy.js"
   }
 }

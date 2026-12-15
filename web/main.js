@@ -4,6 +4,7 @@ import { W, H, TILE, T, BUILDINGS, PROPS, idx } from './core/world.js';
 import { ERRANDS, projectTally, errandOptions } from './core/errands.js';
 import { LiveProvider } from './core/providers.js';
 import { DEFAULT_SETTINGS, DEMO_SEED } from './core/config.js';
+import { createOps } from './ui/ops.js';
 import { opinionWord, topSuspect } from './core/mind.js';
 import { hashStr, makeRng } from './core/rng.js';
 import { drawTimeline, hitTimeline } from './ui/timeline.js';
@@ -48,8 +49,12 @@ async function boot() {
       state.live = !!cfg.live;
       state.serverCaps = cfg.caps;
       state.serverModels = cfg.models;
+      state.features = cfg.features || null;
     }
   } catch { /* static host: demo only */ }
+  state.ops = createOps({ state, $, esc, toast });
+  $('#feedbackBtn').onclick = () => state.ops.openFeedback();
+  state.code = () => state.sim ? scenarioCode({ seed: state.sim.seed, errand: state.sim.errand.custom ? 'custom' : state.sim.errand.id, effort: state.sim.settings.effort }) || '' : '';
   buildStart();
   readPlayCode();
   wireInput();
@@ -96,6 +101,8 @@ function buildStart() {
     applyCode(c);
     toast(`Code loaded: ${ERRANDS[c.errand].title}, seed ${c.seed}, effort ${c.effort}.`);
   };
+  $('#saveCodeBtn').onclick = async () => { const save = await state.ops.loadFromCode($('#saveCodeInput').value); if (save) loadGame(save); };
+  $('#saveCodeInput').onkeydown = (e) => { if (e.key === 'Enter') $('#saveCodeBtn').click(); };
   $('#againBtn').onclick = () => { $('#endScreen').hidden = true; $('#startScreen').hidden = false; };
 }
 
@@ -112,8 +119,11 @@ function startGame() {
 }
 
 // Wire a new or loaded sim to the page.
-function begin(sim) {
+function begin(sim, { loaded = false } = {}) {
   state.sim = sim;
+  sim.gameId ||= Math.random().toString(36).slice(2, 12);
+  sim.startedAtMs = performance.now();
+  state.ops?.event(loaded ? 'load' : 'start');
   state.settings = sim.settings;
   state.selected = null;
   state.flashes.clear();
@@ -123,9 +133,10 @@ function begin(sim) {
   sim.on('playerLearned', (r) => toast(`You learned: “${r.claim}”`));
   sim.on('notice', (n) => toast(n, 'warn'));
   sim.on('offer', (o) => showOffer(o));
-  sim.on('gameover', (g) => setTimeout(() => showEnd(g), 1200));
+  sim.on('gameover', (g) => { state.ops?.event('end', { result: g.win ? 'win' : 'loss', ending: g.ending, calls: g.summary?.calls, spend: g.summary?.cost }); setTimeout(() => showEnd(g), 1200); });
   sim.on('day', (d) => {
     toast(`Day ${d} begins. ${WEATHER[sim.weather]?.label || ''}.`);
+    state.ops?.event('day');
     if (store.set('hamlet.save', sim.toSave())) toast('Saved. You can carry on from here later.');
   });
   sim.on('quest', (q) => toast(q.status === 'done' ? `Favour done for ${sim.byId[q.giver].first}.` : `${sim.byId[q.giver].first} asked a favour. It’s in your Journal.`));
@@ -150,13 +161,13 @@ function begin(sim) {
   setTab(state.tab);
 }
 
-function loadGame() {
-  const save = store.get('hamlet.save', null);
+function loadGame(given = null) {
+  const save = given || store.get('hamlet.save', null);
   if (!save) return toast('No saved game in this browser.', 'warn');
   try {
     const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
     const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });
-    begin(sim);
+    begin(sim, { loaded: true });
     toast(`Loaded: ${save.label}.`);
   } catch (err) {
     toast(`That save couldn’t be loaded: ${err.message}`, 'warn');
@@ -663,7 +674,8 @@ function renderSettings() {
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
     seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
-    `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>`;
+    (state.features?.analytics ? seg('shareStats', [[true, 'Share'], [false, 'Don’t share']], 'Anonymous play stats', 'How long games last, which endings people reach and where they stop. No names, nothing you type. Off if your browser asks sites not to track.') : '') +
+    `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button>${state.features?.cloudSave ? '<button id="codeSaveBtn">Save to a code</button>' : ''}<button id="fbBtn2">Send feedback</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>`;
   $('#tab-settings').querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
     const key = g.dataset.key;
     let v = b.dataset.v;
@@ -678,6 +690,8 @@ function renderSettings() {
   $('#newGameBtn').onclick = () => { buildStart(); $('#startScreen').hidden = false; };
   $('#saveBtn').onclick = () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); };
   $('#loadBtn').onclick = () => loadGame();
+  if ($('#codeSaveBtn')) $('#codeSaveBtn').onclick = () => state.ops.saveToCode();
+  $('#fbBtn2').onclick = () => state.ops.openFeedback();
 }
 
 // ---------- talking ----------

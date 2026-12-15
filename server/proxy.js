@@ -1,6 +1,7 @@
 // The only place the Fireworks key is used. Enforces model allowlist,
 // call rate and spend caps; never returns the key or upstream headers.
 import { costOf } from '../web/core/prices.js';
+import { CONTROL_TOKENS } from '../web/core/guard.js';
 
 export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now = () => Date.now(), publicDemo = false }) {
   const caps = config.caps;
@@ -8,10 +9,23 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
   const sessions = new Map(); // id -> { spend, calls: [t] }
   let hourly = []; // [{ t, cost }]
   let minute = []; // [t]
+  // Calls still waiting on the model hold an upper estimate of their cost, so
+  // many calls at once can't carry spend past a cap (found by the load test).
+  let pendingAll = 0;
   const allowed = new Set([...Object.values(config.models), 'auto']);
+  // Add-on 33: on the public demo each visitor (a hashed address) also has
+  // a call rate, an hourly spend and a limit on fresh game ids.
+  const visitors = new Map(); // visitor -> { calls: [t], spend: [{t, cost}], sessions: Map(id -> t) }
+  let paused = false; // add-on 34: the admin's kill switch
+  const totals = { calls: 0, ok: 0, spendUsd: 0, msSum: 0, fallbacks: 0, rejected: {} };
+  const reject = (code, status, body) => { totals.rejected[code] = (totals.rejected[code] || 0) + 1; return { status, body: { ...body, code } }; };
+  function visitorState(v) {
+    if (!visitors.has(v)) visitors.set(v, { calls: [], spend: [], sessions: new Map(), pending: 0 });
+    return visitors.get(v);
+  }
 
   function state(id) {
-    if (!sessions.has(id)) sessions.set(id, { spend: 0, calls: [] });
+    if (!sessions.has(id)) sessions.set(id, { spend: 0, calls: [], pending: 0 });
     return sessions.get(id);
   }
 
@@ -21,70 +35,115 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     return { session: +state(id).spend.toFixed(6), sessionCap, hour: +hourly.reduce((s, h) => s + h.cost, 0).toFixed(6), hourCap: caps.hourlyUsd };
   }
 
-  async function think(body) {
+  async function think(body, { visitor = 'local' } = {}) {
     const t = now();
-    if (!apiKey) return { status: 503, body: { error: 'No FIREWORKS_API_KEY on the server. Play in demo mode.', code: 'nokey' } };
+    totals.calls++;
+    if (!apiKey) return reject('nokey', 503, { error: 'No FIREWORKS_API_KEY on the server. Play in demo mode.' });
+    if (paused) return reject('paused', 503, { error: 'Live calls are paused by the host. The village carries on in demo mode.' });
     const id = String(body.sessionId || 'anon').slice(0, 64);
     const lane = body.lane === 'strong' ? 'strong' : 'fast';
     const model = String(body.model || 'auto');
-    if (!allowed.has(model)) return { status: 400, body: { error: 'Model not allowed', code: 'model' } };
+    if (!allowed.has(model)) return reject('model', 400, { error: 'Model not allowed' });
     const msgs = Array.isArray(body.messages) ? body.messages : [];
     if (!msgs.length || msgs.length > 6 || msgs.some((m) => !m || typeof m.content !== 'string' || m.content.length > 6000 || !['system', 'user', 'assistant'].includes(m.role))) {
-      return { status: 400, body: { error: 'Bad messages', code: 'messages' } };
+      return reject('messages', 400, { error: 'Bad messages' });
     }
+    // Add-on 31, server side: chat-template control tokens never reach a model.
+    if (msgs.some((m) => CONTROL_TOKENS.test(m.content))) return reject('guard', 400, { error: 'Message refused' });
     const s = state(id);
     minute = minute.filter((x) => t - x < 60_000);
     s.calls = s.calls.filter((x) => t - x < 60_000);
-    if (minute.length >= caps.callsPerMinute || s.calls.length >= caps.sessionCallsPerMinute) return { status: 429, body: { error: 'Too many calls this minute', code: 'rate' } };
+    if (minute.length >= caps.callsPerMinute || s.calls.length >= caps.sessionCallsPerMinute) return reject('rate', 429, { error: 'Too many calls this minute' });
+    const vs = visitorState(visitor);
+    if (publicDemo) {
+      vs.calls = vs.calls.filter((x) => t - x < 60_000);
+      vs.spend = vs.spend.filter((x) => t - x.t < 3600_000);
+      for (const [sid, at] of vs.sessions) if (t - at > 3600_000) vs.sessions.delete(sid);
+      if (!vs.sessions.has(id) && vs.sessions.size >= (caps.visitorGamesPerHour ?? 4)) return reject('visitor', 429, { error: 'Too many new games from here this hour' });
+      if (vs.calls.length >= (caps.visitorCallsPerMinute ?? 90)) return reject('visitor', 429, { error: 'Too many calls from here this minute' });
+    }
+    const laneCfg = config.lanes[lane];
+    const est = Math.max(costOf(config.models?.strong || model, { prompt_tokens: Math.ceil(msgs.reduce((a, m) => a + m.content.length, 0) / 3), completion_tokens: laneCfg.maxTokens }), 0.0005);
+    if (publicDemo && vs.spend.reduce((a, x) => a + x.cost, 0) + vs.pending + est > (caps.visitorHourlyUsd ?? 1.5)) return reject('cap', 429, { error: 'Spend cap reached for this visitor', spend: spendStatus(id) });
     const sp = spendStatus(id);
-    if (sp.session >= sessionCap || sp.hour >= caps.hourlyUsd) return { status: 429, body: { error: 'Spend cap reached', code: 'cap', spend: sp } };
+    if (sp.session + s.pending + est > sessionCap || sp.hour + pendingAll + est > caps.hourlyUsd) return reject('cap', 429, { error: 'Spend cap reached', spend: sp });
     minute.push(t);
     s.calls.push(t);
+    vs.calls.push(t);
+    vs.sessions.set(id, t);
+    s.pending += est; vs.pending += est; pendingAll += est;
+    const release = () => { s.pending -= est; vs.pending -= est; pendingAll -= est; };
+    try {
+      return await upstream();
+    } finally {
+      release();
+    }
 
-    const laneCfg = config.lanes[lane];
-    const payload = { model, messages: msgs, max_tokens: laneCfg.maxTokens, temperature: laneCfg.temperature };
-    if (config.jsonMode) payload.response_format = { type: 'json_object' };
-    if (config.sendReasoningEffort && body.effort) payload.reasoning_effort = { low: 'low', normal: 'medium', high: 'high', max: 'high' }[body.effort] || 'medium';
-    const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
-    if (env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = env.ANTHROPIC_API_KEY;
-    if (env.OPENAI_API_KEY) headers['x-openai-api-key'] = env.OPENAI_API_KEY;
+    async function upstream() {
+      const payload = { model, messages: msgs, max_tokens: laneCfg.maxTokens, temperature: laneCfg.temperature };
+      if (config.jsonMode) payload.response_format = { type: 'json_object' };
+      if (config.sendReasoningEffort && body.effort) payload.reasoning_effort = { low: 'low', normal: 'medium', high: 'high', max: 'high' }[body.effort] || 'medium';
+      const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
+      if (env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = env.ANTHROPIC_API_KEY;
+      if (env.OPENAI_API_KEY) headers['x-openai-api-key'] = env.OPENAI_API_KEY;
 
-    // One upstream call. On a timeout, network error or 5xx, ask the fallback model once.
-    async function call(m) {
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), config.timeoutMs);
-      const t0 = now();
-      try {
-        const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify({ ...payload, model: m }), signal: ac.signal });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) return { ok: false, retry: r.status >= 500, why: `Upstream ${r.status}: ${String(d?.error?.message || d?.error || '').slice(0, 200)}`, ms: now() - t0 };
-        return { ok: true, res: r, data: d, ms: now() - t0 };
-      } catch (e) {
-        return { ok: false, retry: true, why: e.name === 'AbortError' ? 'Upstream timed out' : 'Upstream unreachable', ms: now() - t0 };
-      } finally {
-        clearTimeout(timer);
+      // One upstream call. On a timeout, network error or 5xx, ask the fallback model once.
+      async function call(m) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), config.timeoutMs);
+        const t0 = now();
+        try {
+          const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify({ ...payload, model: m }), signal: ac.signal });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) return { ok: false, retry: r.status >= 500, why: `Upstream ${r.status}: ${String(d?.error?.message || d?.error || '').slice(0, 200)}`, ms: now() - t0 };
+          return { ok: true, res: r, data: d, ms: now() - t0 };
+        } catch (e) {
+          return { ok: false, retry: true, why: e.name === 'AbortError' ? 'Upstream timed out' : 'Upstream unreachable', ms: now() - t0 };
+        } finally {
+          clearTimeout(timer);
+        }
       }
+      const started = now();
+      let out = await call(model);
+      let fallbackFrom = null, fallbackReason = null;
+      const fb = config.models?.fallback;
+      if (!out.ok && out.retry && fb && fb !== model) {
+        fallbackFrom = model; fallbackReason = out.why;
+        out = await call(fb);
+      }
+      if (!out.ok) return reject('upstream', 502, { error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why });
+      const { res, data } = out;
+      const latencyMs = now() - started;
+      const text = data?.choices?.[0]?.message?.content ?? '';
+      const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || (fallbackFrom ? fb : model);
+      const u = data?.usage || {};
+      const usage = { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, cached_tokens: u.prompt_tokens_details?.cached_tokens || 0 };
+      const cost = costOf(servedModel, usage);
+      s.spend += cost;
+      hourly.push({ t: now(), cost });
+      vs.spend.push({ t: now(), cost });
+      totals.ok++; totals.spendUsd += cost; totals.msSum += latencyMs; if (fallbackFrom) totals.fallbacks++;
+      return { status: 200, body: { text, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
     }
-    const started = now();
-    let out = await call(model);
-    let fallbackFrom = null, fallbackReason = null;
-    const fb = config.models?.fallback;
-    if (!out.ok && out.retry && fb && fb !== model) {
-      fallbackFrom = model; fallbackReason = out.why;
-      out = await call(fb);
-    }
-    if (!out.ok) return { status: 502, body: { error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why, code: 'upstream' } };
-    const { res, data } = out;
-    const latencyMs = now() - started;
-    const text = data?.choices?.[0]?.message?.content ?? '';
-    const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || (fallbackFrom ? fb : model);
-    const u = data?.usage || {};
-    const usage = { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, cached_tokens: u.prompt_tokens_details?.cached_tokens || 0 };
-    const cost = costOf(servedModel, usage);
-    s.spend += cost;
-    hourly.push({ t: now(), cost });
-    return { status: 200, body: { text, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
   }
 
-  return { think, spendStatus };
+  // For the admin page (add-on 34).
+  function adminStats() {
+    const t = now();
+    hourly = hourly.filter((h) => t - h.t < 3600_000);
+    const activeSessions = [...sessions.values()].filter((x) => x.calls.some((c) => t - c < 600_000)).length;
+    const activeVisitors = [...visitors.values()].filter((x) => x.calls.some((c) => t - c < 600_000)).length;
+    const top = [...sessions.entries()].sort((a, b) => b[1].spend - a[1].spend).slice(0, 8).map(([id, x]) => ({ id: id.slice(0, 6) + '…', spend: +x.spend.toFixed(4) }));
+    return {
+      live: !!apiKey, paused, publicDemo,
+      caps: { sessionUsd: sessionCap, hourlyUsd: caps.hourlyUsd, visitorHourlyUsd: caps.visitorHourlyUsd ?? 1.5, visitorCallsPerMinute: caps.visitorCallsPerMinute ?? 90, callsPerMinute: caps.callsPerMinute },
+      lastHourUsd: +hourly.reduce((a, h) => a + h.cost, 0).toFixed(4),
+      totalUsd: +totals.spendUsd.toFixed(4),
+      calls: totals.calls, ok: totals.ok, fallbacks: totals.fallbacks, rejected: { ...totals.rejected },
+      avgMs: totals.ok ? Math.round(totals.msSum / totals.ok) : 0,
+      sessions: sessions.size, activeSessions, visitors: visitors.size, activeVisitors, topSessions: top,
+    };
+  }
+
+  return { think, spendStatus, adminStats, setPaused: (on) => { paused = !!on; return paused; }, isPaused: () => paused };
 }

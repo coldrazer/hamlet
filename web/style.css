@@ -178,3 +178,9 @@ h3 { margin: 14px 0 6px; font-size: 0.95em; color: var(--accent); }
 .ed-form h3 { margin: 8px 0 0; font-size: 0.95em; }
 #editorActions { justify-content: flex-end; }
 @media (max-width: 600px) { .ed-grid { grid-template-columns: 1fr; } .ed-grid select { height: 7em; } .grow { grid-template-columns: 7.5em 1fr 2.4em; } }
+
+/* ---------- safety and running it (add-ons 31-41) ---------- */
+.fb-rate button.on { background: var(--accent, #c58b3a); color: #fff; border-color: transparent; }
+#editorBody textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line, #d9ccb6); background: var(--card, #fffaf1); color: inherit; resize: vertical; }
+.save-code { font-size: 1.3em; text-align: center; letter-spacing: .02em; user-select: all; }
+#saveCodeInput { min-width: 0; flex: 1; }

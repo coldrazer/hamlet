@@ -22,6 +22,10 @@ export const DEFAULT_CONFIG = {
     publicSessionUsd: 1,
     callsPerMinute: 240,
     sessionCallsPerMinute: 120,
+    // Public demo only (PUBLIC_DEMO=1), per visitor: add-on 33.
+    visitorCallsPerMinute: 90,
+    visitorHourlyUsd: 1.5,
+    visitorGamesPerHour: 4,
   },
   timeoutMs: 15000,
 };
@@ -41,5 +45,6 @@ export const DEFAULT_SETTINGS = {
   textSize: 1,
   smallTalkCache: true, // a villager may reuse one of their own small-talk lines once a day, at no cost
   parallel: 'all', // 'all': up to 20 villagers think at once; 'limited': 12
-  demoFailures: true, // demo only: about 1 call in 200 fails and falls back, so you can see it
+  demoFailures: true,
+  shareStats: true, // add-on 36: anonymous play stats to the Hamlet server, if it collects them // demo only: about 1 call in 200 fails and falls back, so you can see it
 };

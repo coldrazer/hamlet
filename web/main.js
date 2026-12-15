@@ -59,7 +59,8 @@ const unlockAudio = () => sound.unlock();
 for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, unlockAudio, { passive: true });
 let lastBlip = 0;
 
-let town3d = null, town3dState = 'off'; // PR 9: the 3D town view, see setLook()
+let town3d = null; // the 3D view in use this frame (null in pixel art), see setLook()
+const looks3d = {}; // art -> { state: 'loading'|'ready'|'failed', view }
 
 // Add-ons 43 and 44: apply the player's look settings to the page.
 function applyLook() {
@@ -303,30 +304,57 @@ const canvas = $('#view');
 const ctx = canvas.getContext('2d');
 let ground = null;
 
-// PR 9: the low-poly 3D town. three.js loads only when this look is picked;
-// until it is ready (or if WebGL is missing) the pixel map keeps drawing.
+// The 3D looks. three.js loads only when one is picked; until it is ready
+// (or if WebGL is missing) the pixel map keeps drawing.
+// 'village' is Chris's low-poly village (web/ui/village3d), the default look.
+// '3d' is the lighter PR 9 town (web/ui/town3d.js), kept for slower devices.
+const phoneSized = () => matchMedia('(max-width: 860px)').matches;
+const LOOKS3D = {
+  village: () => import('./ui/village3d/view.js').then((mod) => {
+    const view = mod.createVillage3d({ canvas: document.querySelector('#village3d'), phone: phoneSized(), onLost: () => { if (state.sim) state.sim.paused = true; toast('The 3D view paused while the browser restores graphics.'); } });
+    if (view) view.PERSON_H = mod.PERSON_H;
+    return view;
+  }),
+  '3d': () => Promise.all([import('./vendor/three.module.min.js'), import('./ui/town3d.js')]).then(([THREE, mod]) => {
+    const view = mod.createTown3d(THREE, { canvas: document.querySelector('#view3d'), phone: phoneSized() });
+    if (view) view.PERSON_H = mod.PERSON_H;
+    return view;
+  }),
+};
+function active3d() {
+  const l = looks3d[state.settings.art];
+  return l && l.state === 'ready' ? l.view : null;
+}
+function lookClasses() {
+  const v = active3d();
+  document.body.classList.toggle('look3d', !!v);
+  document.body.classList.toggle('lookVillage', !!v && state.settings.art === 'village');
+}
 function setLook() {
-  const want = state.settings.art === '3d';
-  if (want && town3dState === 'off') {
-    town3dState = 'loading';
-    Promise.all([import('./vendor/three.module.min.js'), import('./ui/town3d.js')]).then(([THREE, mod]) => {
-      town3d = mod.createTown3d(THREE, { canvas: document.querySelector('#view3d'), phone: matchMedia('(max-width: 860px)').matches });
-      if (!town3d) throw new Error('no WebGL');
-      town3d.PERSON_H = mod.PERSON_H;
-      state.town3d = town3d;
-      town3dState = 'ready';
-      document.body.classList.toggle('look3d', state.settings.art === '3d');
-    }).catch(() => {
-      town3dState = 'failed';
-      state.settings.art = 'pixel';
-      savePrefs(store, state.settings);
-      if (state.sim) prerender(state.sim);
+  const kind = state.settings.art;
+  if (LOOKS3D[kind] && !looks3d[kind]) {
+    const l = looks3d[kind] = { state: 'loading', view: null };
+    LOOKS3D[kind]().then((view) => {
+      if (!view) throw new Error('no WebGL');
+      l.view = view;
+      l.state = 'ready';
+      state.town3d = view;
+      lookClasses();
+    }).catch((err) => {
+      console.warn('3D look', err);
+      l.state = 'failed';
+      if (state.settings.art === kind) {
+        state.settings.art = 'pixel';
+        savePrefs(store, state.settings);
+        if (state.sim) prerender(state.sim);
+      }
       toast('3D isn’t available on this device, so the town stays in pixel art.');
+      lookClasses();
     });
   }
-  document.body.classList.toggle('look3d', want && town3dState === 'ready');
+  lookClasses();
 }
-const use3d = () => state.settings.art === '3d' && town3dState === 'ready' && !!town3d;
+const use3d = () => !!active3d();
 function laneOf(p, now) {
   if (p.isPlayer || !state.settings.showMarkers) return null;
   const flash = state.flashes.get(p.id);
@@ -426,13 +454,14 @@ function camera() {
     canvas.width = Math.round(r.width * dpr);
     canvas.height = Math.round(r.height * dpr);
   }
-  if (use3d() && town3d.size) {
+  town3d = active3d();
+  if (town3d && town3d.size) {
     // Overlays (names, bubbles, ripples) are placed by projecting from the 3D camera.
     const v = town3d;
     const t = v.target || [state.sim.player.x + 0.5, state.sim.player.y + 0.5];
     const foot = v.project(t[0] - 0.5, t[1] - 0.5, 0), head = v.project(t[0] - 0.5, t[1] - 0.5, v.PERSON_H);
     return {
-      three: true, dpr, w: r.width, h: r.height, ox: 0, oy: 0,
+      three: true, village: !!v.village, dpr, w: r.width, h: r.height, ox: 0, oy: 0,
       scale: Math.max(0.5, (foot[1] - head[1]) / 16),
       project: (x, y, hh = 0) => v.project(x, y, hh),
       head: (x, y) => { const q = v.project(x, y, v.PERSON_H + 0.12); return [q[0], q[1]]; },
@@ -466,7 +495,8 @@ function toScreen(cam, x, y) { if (cam.three) { const q = cam.project(x, y); ret
 function draw(now) {
   const sim = state.sim;
   if (!sim || !ground) return;
-  if (use3d()) return draw3d(now);
+  town3d = active3d();
+  if (town3d) return draw3d(now);
   const cam = camera();
   ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0);
   ctx.fillStyle = '#0e0c09';
@@ -511,7 +541,7 @@ function draw3d(now) {
   const r = canvas.getBoundingClientRect();
   const spot = state.spectator ? focusPoint(sim, state.focus) : null;
   town3d.render(sim, {
-    settings: state.settings, zoom: state.zoom, selected: state.selected, spectator: state.spectator,
+    settings: state.settings, zoom: state.zoom, selected: state.selected, spectator: state.spectator, talkWith: state.talkWith,
     focusPoint: spot ? [spot.x + 0.5, spot.y + 0.5] : null, laneOf, colors,
   }, now, { w: r.width, h: r.height });
   const cam = camera();
@@ -548,7 +578,30 @@ function drawOverlays(sim, cam) {
   drawNoticeBoard(sim, cam, fs);
   ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
   drawWayMarker(sim, cam, fs);
+  if (cam.village) drawLaneMarks(sim, cam, performance.now());
   for (const box of layoutBubbles(cam, fs)) paintBubble(box);
+}
+
+// The village look draws its figures in 3D; which lane a villager is thinking
+// in shows above their head: a circle for fast, a diamond for strong.
+function drawLaneMarks(sim, cam, now) {
+  const r = Math.max(3, Math.min(7, 3.2 * cam.scale));
+  for (const p of [...sim.villagers, ...(sim.companion ? [sim.companion] : [])]) {
+    const lane = laneOf(p, now);
+    if (!lane) continue;
+    const [x, y] = cam.head(p.x, p.y);
+    if (x < -10 || y < -10 || x > cam.w + 10 || y > cam.h + 10) continue;
+    const pulse = p.thinking && !state.settings.reducedMotion ? 0.6 + 0.4 * Math.sin(now / 110) : 1;
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = lane === 'fast' ? colors.fast : colors.strong;
+    ctx.strokeStyle = 'rgba(20,14,8,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (lane === 'fast') ctx.arc(x, y - r - 2, r, 0, Math.PI * 2);
+    else { ctx.moveTo(x, y - 2 * r - 2); ctx.lineTo(x + r, y - r - 2); ctx.lineTo(x, y - 2); ctx.lineTo(x - r, y - r - 2); ctx.closePath(); }
+    ctx.fill(); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 }
 
 // PR 10: district names over the whole-town view, in both looks.
@@ -849,10 +902,19 @@ function loop(now) {
     const st = state.stick || { x: 0, y: 0 };
     sim.player.input.x = Math.max(-1, Math.min(1, (k.has('right') ? 1 : 0) - (k.has('left') ? 1 : 0) + st.x));
     sim.player.input.y = Math.max(-1, Math.min(1, (k.has('down') ? 1 : 0) - (k.has('up') ? 1 : 0) + st.y));
+    const turn = active3d()?.village ? active3d().yaw : 0;
+    if (turn) {
+      const { x, y } = sim.player.input, c = Math.cos(turn), s = Math.sin(turn);
+      sim.player.input.x = x * c + y * s; sim.player.input.y = y * c - x * s;
+    }
     if (sim.companion) {
       const k2 = state.keys2 || new Set();
       sim.companion.input.x = (k2.has('right') ? 1 : 0) - (k2.has('left') ? 1 : 0);
       sim.companion.input.y = (k2.has('down') ? 1 : 0) - (k2.has('up') ? 1 : 0);
+      if (turn) {
+        const { x, y } = sim.companion.input, c = Math.cos(turn), s = Math.sin(turn);
+        sim.companion.input.x = x * c + y * s; sim.companion.input.y = y * c - x * s;
+      }
     }
     sim.step(dt / 2); sim.step(dt / 2);
     const talkV = state.talkWith;
@@ -1114,7 +1176,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     seg('sfx', [[0, 'Off'], [0.5, 'Quiet'], [1, 'Normal']], tr('set.sfx')) +
     seg('voices', [['off', 'Off'], ['talk', 'Who you’re talking to'], ['near', 'Everyone near you']], tr('set.voices'), voices.available ? 'Read aloud by your browser’s own voices, each villager pitched their own way. Free and on your device.' : 'This browser has no built-in voices.') +
     head(tr('set.seeing')) +
-    seg('art', [['pixel', 'Pixel art'], ['simple', 'Simple shapes'], ['3d', 'Low-poly 3D']], tr('set.art'), 'All drawn by code, no image or model files. 3D needs WebGL and falls back to pixel art without it.') +
+    seg('art', [['village', 'Village 3D'], ['pixel', 'Pixel art'], ['simple', 'Simple shapes'], ['3d', 'Light 3D']], tr('set.art'), 'All drawn by code, no image or model files. Village 3D is the full town; Light 3D is lighter for older phones. Both need WebGL and fall back to pixel art without it.') +
     seg('colors', [['default', 'Standard'], ['cb', 'Colour-blind safe'], ['contrast', 'High contrast']], tr('set.colors'), 'Lanes also differ by shape: circle for fast, diamond for strong.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], tr('set.motion')) +
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], tr('set.markers'), 'Circle = fast lane, diamond = strong lane.') +
@@ -1277,7 +1339,8 @@ function mapKey(e) {
 function showKeys() {
   $('#editorTitle').textContent = 'Keyboard keys';
   const coopKeys = state.sim?.companion ? [['I J K L', 'second player walks (read the scene with V instead of L)'], ['O', 'second player talks to whoever is nearest']] : [];
-  $('#editorBody').innerHTML = `<dl class="keys">${[...KEY_HELP, ...coopKeys].map(([k, d]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(d)}</dd>`).join('')}</dl>`;
+  const villageKeys = active3d()?.village ? [['Drag', 'move the camera'], ['Right-drag or Shift-drag', 'turn the camera'], ['Wheel or pinch', 'zoom the camera'], ['F', 'follow yourself again'], ['N', 'face north'], ['Q (Shift+Q)', 'turn the view']] : [];
+  $('#editorBody').innerHTML = `<dl class="keys">${[...KEY_HELP, ...coopKeys, ...villageKeys].map(([k, d]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(d)}</dd>`).join('')}</dl>`;
   $('#editorActions').innerHTML = '<button id="keysDone" class="primary">Done</button>';
   $('#editor').hidden = false;
   $('#keysDone').onclick = closeEditor;
@@ -1470,36 +1533,100 @@ function wireInput() {
     if (e.code === 'KeyE' || e.code === 'Space') { const v = sim.nearestVillager(2.5); if (v) openTalk(v); e.preventDefault(); }
     if (e.code === 'Escape') { if (!$('#editor').hidden) closeEditor(); else closeTalk(); }
     if (e.code === 'KeyP') sim.paused = !sim.paused;
+    const vl = village();
+    if (vl && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.code === 'KeyF') { vl.focus(); state.zoom = 'follow'; e.preventDefault(); return; }
+      if (e.code === 'KeyN') { vl.reset(); e.preventDefault(); return; }
+      if (e.code === 'KeyQ') { vl.rotate(e.shiftKey ? -40 : 40, 0); e.preventDefault(); return; }
+    }
     if (e.ctrlKey || e.metaKey || e.altKey || !$('#editor').hidden) return;
     const a = keyAction(e.code, { talkOpen: !$('#talk').hidden });
     if (a) { doKey(a); e.preventDefault(); }
   });
   addEventListener('keyup', (e) => { if (keyMap[e.code]) state.keys.delete(keyMap[e.code]); if (keyMap2[e.code]) state.keys2?.delete(keyMap2[e.code]); });
   addEventListener('blur', () => { state.keys.clear(); state.keys2?.clear(); });
-  canvas.addEventListener('pointerdown', (e) => {
+  // A tap on the town: talk to or walk to a villager, or walk to the spot
+  // (or, in the village look, to the door of the building tapped).
+  function tapAt(clientX, clientY) {
     const sim = state.sim;
     if (!sim) return;
     const cam = camera();
     const r = canvas.getBoundingClientRect();
+    const sx = clientX - r.left, sy = clientY - r.top;
     let wx, wy, hit = null, hd = 1.1;
+    const soft = () => { if (cam.village) town3d.focusSoft(); };
     if (cam.three) {
-      const g = cam.unproject(e.clientX - r.left, e.clientY - r.top);
+      const g = cam.unproject(sx, sy);
       if (!g) return;
       [wx, wy] = g;
-      hit = cam.pick(e.clientX - r.left, e.clientY - r.top, sim.villagers);
+      hit = cam.pick(sx, sy, sim.villagers);
     } else {
-      wx = ((e.clientX - r.left - cam.ox) / cam.scale - 8) / TILE;
-      wy = ((e.clientY - r.top - cam.oy) / cam.scale - 8) / TILE;
+      wx = ((sx - cam.ox) / cam.scale - 8) / TILE;
+      wy = ((sy - cam.oy) / cam.scale - 8) / TILE;
       for (const v of sim.villagers) { const d = Math.hypot(v.x - wx, v.y - wy + 0.3); if (d < hd) { hd = d; hit = v; } }
     }
     if (hit) {
       state.selected = hit;
       if (sim.distTo(hit, sim.player) <= 3) openTalk(hit);
       else { sim.walkPlayerTo(Math.round(hit.x), Math.round(hit.y) + 1) || sim.walkPlayerTo(Math.round(hit.x), Math.round(hit.y)); if (state.tab !== 'settings') setTab('inspect'); }
+      soft();
       return;
     }
-    sim.walkPlayerTo(Math.round(wx), Math.round(wy));
+    const b = cam.village ? town3d.building(sx, sy) : null;
+    if (b && sim.walkPlayerTo(b.door[0], b.door[1])) return soft();
+    const tx = Math.round(wx), ty = Math.round(wy);
+    if (sim.walkPlayerTo(tx, ty)) return soft();
+    if (cam.village) for (const [a, c] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) if (sim.walkPlayerTo(tx + a, ty + c)) return soft();
+  }
+  // The village look also takes drag to pan, right- or Shift-drag to turn,
+  // the wheel or a pinch to zoom, and a two-finger twist to turn (Chris's build).
+  const points = new Map();
+  let drag = null, pinch = 0, twist = 0;
+  const village = () => { const v = active3d(); return v && v.village ? v : null; };
+  const gap = () => { const [a, b] = [...points.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const heading = () => { const [a, b] = [...points.values()]; return Math.atan2(a.y - b.y, a.x - b.x); };
+  canvas.addEventListener('contextmenu', (e) => { if (village()) e.preventDefault(); });
+  canvas.addEventListener('wheel', (e) => {
+    const v = village();
+    if (!v) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    v.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(Math.max(-0.3, Math.min(0.3, e.deltaY * 0.00165))));
+  }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!state.sim) return;
+    if (!village()) { tapAt(e.clientX, e.clientY); return; }
+    canvas.setPointerCapture?.(e.pointerId);
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size === 2) { pinch = gap(); twist = heading(); drag = null; return; }
+    drag = { x: e.clientX, y: e.clientY, rot: e.button !== 0 || e.shiftKey, moved: false };
   });
+  canvas.addEventListener('pointermove', (e) => {
+    const v = village();
+    if (!v || !points.has(e.pointerId)) return;
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size === 2) {
+      const d = gap();
+      if (d && pinch) v.scale(pinch / d);
+      const a = heading();
+      v.rotate(-Math.atan2(Math.sin(a - twist), Math.cos(a - twist)) / 0.006, 0);
+      twist = a; pinch = d;
+      return;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    drag.moved = true;
+    if (drag.rot) v.rotate(dx, dy); else v.pan(dx, dy);
+    drag.x = e.clientX; drag.y = e.clientY;
+  });
+  const endPointer = (e, tap) => {
+    points.delete(e.pointerId);
+    if (tap && drag && !drag.moved && !drag.rot) tapAt(e.clientX, e.clientY);
+    drag = null;
+  };
+  canvas.addEventListener('pointerup', (e) => endPointer(e, true));
+  canvas.addEventListener('pointercancel', (e) => endPointer(e, false));
   $('#timeline').addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     if (!state.sim) return;

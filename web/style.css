@@ -217,7 +217,6 @@ body.contrast button { border-color: #fff; }
 label.check { display: inline-flex; align-items: center; gap: 6px; }
 #dailyBox { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
 #dailyBox h3 { margin: 0 0 6px; } #dailyBox h4 { margin: 10px 0 4px; }
-ol.board { margin: 0; padding-left: 22px; } ol.board li span { color: var(--accent); font-variant-numeric: tabular-nums; }
 #overlay { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; padding: 8px 12px; background: linear-gradient(transparent, rgba(10,8,6,.92) 28%); pointer-events: none; font-size: 1.05em; }
 #overlay .ov-top { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 #overlay .ov-mode { color: var(--accent); font-weight: 700; } #overlay .ov-focus { color: var(--muted); }
@@ -231,3 +230,59 @@ body.spectator #stage { height: calc(100dvh - 49px); }
 body.chroma, body.chroma #stage, body.chroma #hud { background: #00b140 !important; }
 body.chroma #view { visibility: hidden; }
 body.chroma #overlay { background: none; text-shadow: 0 1px 2px #000, 0 0 6px #000; }
+
+/* ---------- UI audit fixes (PR 8) ---------- */
+body { display: flex; flex-direction: column; }
+#layout { flex: 1; min-height: 0; height: auto; }
+body.panel-off #layout { grid-template-columns: minmax(0, 1fr); }
+body.panel-off #panel { display: none; }
+@media (min-width: 861px) and (max-width: 1280px) { #layout { grid-template-columns: minmax(0, 1fr) 340px; } }
+/* Side panel: two labelled groups of tabs */
+#tabs { align-items: center; }
+#tabs .tab-group { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); opacity: 0.75; padding: 0 4px 0 8px; white-space: nowrap; }
+#tabs .tab-group:first-child { padding-left: 2px; }
+#tabs .tab-gear { margin-left: auto; }
+/* HUD: the vote and the purse lead, the rest sit quieter */
+.meter.main { font-size: 0.92em; border-color: var(--accent); }
+.meter.vote { display: inline-flex; align-items: center; gap: 6px; }
+.meter .mini { display: inline-block; width: 44px; height: 5px; border-radius: 3px; background: var(--line); position: relative; overflow: hidden; }
+.meter .mini i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+.meter.minor { opacity: 0.72; font-size: 0.8em; }
+/* Daily leaderboard, renamed from .board so the 3-column grid no longer squashes it */
+ol.daily-board { margin: 0; padding-left: 22px; } ol.daily-board li span { color: var(--accent); font-variant-numeric: tabular-nums; }
+/* Talk box: grouped actions */
+.talk-actions { flex-direction: column; flex-wrap: nowrap; gap: 6px; }
+.act-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.act-label { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); width: 100%; }
+.act-group.quest button { border-color: var(--accent); background: #3a2f22; color: var(--accent); font-weight: 700; }
+/* Start and end screens */
+.start-links { display: flex; gap: 14px; margin-top: 8px; }
+button.link { background: none; border: none; padding: 2px 0; color: var(--muted); text-decoration: underline; }
+button.link:hover { color: var(--accent); }
+.start-more .start-row { margin-top: 10px; }
+.end-actions { margin: 10px 0 14px; }
+.end-report { margin-top: 10px; } .end-report summary { cursor: pointer; color: var(--muted); }
+/* Journal and village */
+details.past { margin-top: 6px; } details.past summary { cursor: pointer; }
+.row-h { display: flex; align-items: center; gap: 8px; } .row-h button { margin-left: auto; font-size: 0.8em; padding: 3px 8px; }
+canvas.web-big { width: 100%; height: min(70vh, 640px); display: block; }
+
+/* Phones: map first, panel as a bottom sheet, compact HUD */
+@media (max-width: 860px) {
+  #hud { padding: 4px 8px; gap: 6px; min-height: 0; }
+  #hud .brand, #feedbackBtn, #panelBtn { display: none; }
+  .meters { order: 5; width: 100%; flex-wrap: nowrap; overflow-x: auto; cursor: pointer; }
+  #hud:not(.more) .meter.minor { display: none; }
+  .hud-buttons button { padding: 4px 8px; }
+  #layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+  #panel { border-left: none; border-top: 1px solid var(--line); min-height: 0; max-height: 52vh; }
+  body.sheet #panel { height: 52vh; }
+  body:not(.sheet) #panel .tab { display: none; }
+  #tabs { flex-wrap: nowrap; scrollbar-width: none; }
+  #tabs::-webkit-scrollbar { display: none; }
+  #tabs .tab-group { display: none; }
+  #talk { left: 0; right: 0; bottom: 0; transform: none; width: 100%; max-height: 58%; overflow: auto; border-radius: 14px 14px 0 0; border-width: 1px 0 0; }
+  body.talking #timeline, body.talking #talkHint, body.talking #stick { display: none; }
+  #view { height: calc(100% - 54px); }
+  body.talking #view { height: 100%; }
+}

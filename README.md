@@ -17,6 +17,8 @@ Walk with the arrow keys or WASD, or tap the map. Press E (or tap a nearby villa
 
 Lane markers over villagers show who is thinking: a blue circle is the fast lane, a pink diamond is the strong lane.
 
+On a phone the map fills the screen. Tap a tab at the bottom to slide its panel up, and tap the same tab again to put it away. The top bar shows the vote and your purse; tap it for harmony, reputation and tension. When you talk to someone, the talk box opens along the bottom and the camera keeps you above it. On a computer, the Panel button hides the side panel for a full-width map.
+
 ## Run it
 
 Needs Node 20 or later. No packages to install.
@@ -133,7 +135,7 @@ web/            the game (static, ES modules, no build step)
                 relationship web, journal, villager and errand editors,
                 pixel sprites, portraits, voices, mic and music,
                 tutorial and accessibility (keys, scene text, palettes),
-                spectator camera and overlay
+                spectator camera and overlay, speech bubble layout
   sw.js         offline cache for demo mode
 server/         game server, /api/think proxy, admin page, logs, play stats, save codes,
                 daily leaderboard

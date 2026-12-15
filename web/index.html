@@ -84,6 +84,7 @@
 </main>
 
 <div id="startScreen" class="overlay">
+  <div class="start-map-wrap" aria-hidden="true"><canvas id="startMap" class="start-map"></canvas></div>
   <div class="card wide">
     <h1>Hamlet</h1>
     <p class="lede" data-i18n="start.lead">Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.</p>
@@ -116,6 +117,7 @@
     <h1 id="endTitle"></h1>
     <p id="endReason"></p>
     <p id="endEnding" class="small"></p>
+    <div id="endMapBox" class="end-map" hidden><h2 data-i18n="endmap.title">How the village voted</h2><canvas id="endMap" role="img"></canvas><div id="endMapLegend" class="small vote-legend"></div><p class="small muted" data-i18n="endmap.note">Each villager is shown at their workplace.</p></div>
     <div class="row end-actions"><button id="againBtn" class="primary" data-i18n="end.again">Play again</button></div>
     <div id="recap">
       <img id="recapImg" alt="Recap card for this game">

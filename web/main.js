@@ -1,7 +1,7 @@
 // Hamlet in the browser: drawing, input and panels around the Sim.
 import { Sim } from './core/sim.js';
-import { W, H, TILE, T, BUILDINGS, PROPS, idx, DISTRICTS, SIGNPOSTS, decorFor, mapPlaces } from './core/world.js';
-import { mapPins, drawTownMap, hitMap, edgeMarker, walkTargetOf, PIN_KINDS } from './ui/townmap.js';
+import { W, H, TILE, T, BUILDINGS, PROPS, idx, DISTRICTS, SIGNPOSTS, decorFor, mapPlaces, buildWorld } from './core/world.js';
+import { mapPins, drawTownMap, hitMap, edgeMarker, walkTargetOf, PIN_KINDS, boardNotes, voteDots, VOTE_COLORS, NO_VOTE } from './ui/townmap.js';
 import { ERRANDS, projectTally, errandOptions } from './core/errands.js';
 import { LiveProvider } from './core/providers.js';
 import { DEFAULT_SETTINGS, DEMO_SEED } from './core/config.js';
@@ -133,6 +133,7 @@ function startSpectator() {
 }
 
 function buildStart() {
+  try { paintStartMap(); } catch (err) { console.warn('start map', err); }
   const cards = $('#errandCards');
   cards.innerHTML = '';
   const custom = store.get('hamlet.scenario', null);
@@ -544,6 +545,7 @@ function drawOverlays(sim, cam) {
     ctx.fillText(v.first, sx, sy + 16 * cam.scale * 0.55 + fs);
   }
   drawSignposts(sim, cam, fs);
+  drawNoticeBoard(sim, cam, fs);
   ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
   drawWayMarker(sim, cam, fs);
   for (const box of layoutBubbles(cam, fs)) paintBubble(box);
@@ -585,6 +587,78 @@ function drawSignposts(sim, cam, fs) {
     lines.forEach((l, i) => ctx.fillText(l, sx, sy - lh * (lines.length - i) + fs));
     ctx.restore();
   }
+}
+
+// PR 11: the notice board on the square. Stand next to it to read today's notes.
+function noticeText(sim) { return boardNotes(sim).map((n) => tr(n.key, n.vars || {})); }
+function drawNoticeBoard(sim, cam, fs) {
+  if (state.zoom === 'fit' || cam.scale < 1.2 || state.spectator) return;
+  const board = (state.decor || []).find((d) => d.kind === 'board');
+  const p = sim.player;
+  if (!board || Math.hypot(p.x - board.x, p.y - board.y) > 2.5) { state.boardRead = null; return; }
+  const lines = noticeText(sim);
+  const said = lines.join(' ');
+  if (state.boardRead !== said) { state.boardRead = said; announce(`${tr('board.title')}: ${said}`); }
+  const [sx, sy] = cam.three ? cam.head(board.x, board.y) : toScreen(cam, board.x, board.y - 1);
+  ctx.save();
+  ctx.font = `${fs}px ui-serif, Georgia, serif`;
+  const head = tr('board.title');
+  const w = Math.min(cam.w - 16, Math.max(ctx.measureText(head).width, ...lines.map((l) => ctx.measureText('• ' + l).width)) + 16);
+  const lh = fs + 5, hgt = lh * (lines.length + 1) + 8;
+  const x0 = Math.max(8, Math.min(cam.w - w - 8, sx - w / 2)), y0 = Math.max(8, sy - hgt - 4);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(241,230,210,0.96)'; roundRect(x0, y0, w, hgt, 5); ctx.fill();
+  ctx.strokeStyle = '#6a4a2a'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#3a2614'; ctx.textAlign = 'left';
+  ctx.font = `700 ${fs}px ui-serif, Georgia, serif`; ctx.fillText(head, x0 + 8, y0 + lh);
+  ctx.font = `${fs}px ui-serif, Georgia, serif`;
+  lines.forEach((l, i) => ctx.fillText('• ' + l, x0 + 8, y0 + lh * (i + 2)));
+  ctx.restore();
+}
+
+// PR 11: a slow pan over the town behind the start screen. Drawn once; CSS moves it.
+function paintStartMap() {
+  const c = document.querySelector('#startMap');
+  if (!c || !c.getContext) return;
+  const vw = Math.max(320, globalThis.innerWidth || 1280), vh = Math.max(320, globalThis.innerHeight || 800);
+  const w = Math.round(vw * 1.5), h = Math.round(Math.max(vh * 1.3, (w * H) / W));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  c.style.width = w + 'px'; c.style.height = h + 'px';
+  const g = c.getContext('2d');
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const names = Object.fromEntries(DISTRICTS.map((d) => [d.id, districtName(d.id)]));
+  drawTownMap(g, { world: buildWorld(1214), villagers: [] }, w, h, { names, villagers: false });
+}
+
+// PR 11: how the village voted, as a small map. Each villager sits at their workplace in their vote's colour.
+function paintVoteMap(sim) {
+  const box = document.querySelector('#endMapBox');
+  if (!box) return;
+  const opts = (() => { try { return errandOptions(sim) || []; } catch { return []; } })();
+  const voted = Object.keys(sim.meeting?.votes || {}).length;
+  if (!voted) { box.hidden = true; return; }
+  box.hidden = false;
+  const dots = voteDots(sim, opts);
+  const c = $('#endMap');
+  const w = Math.max(240, Math.round(c.getBoundingClientRect?.().width || 560)), h = Math.round((w * H) / W);
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  const g = c.getContext('2d');
+  if (g) {
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const names = Object.fromEntries(DISTRICTS.map((d) => [d.id, districtName(d.id)]));
+    drawTownMap(g, { world: sim.world, villagers: dots }, w, h, { names, labels: false });
+  }
+  const tally = sim.meeting.tally || {};
+  const keys = [...new Set([...opts, ...Object.keys(tally)])].filter((k) => tally[k]);
+  const sw = (col) => `<i class="vote-dot" style="background:${col}"></i>`;
+  const items = keys.map((k) => { const i = opts.indexOf(k); return `<span>${sw(VOTE_COLORS[(i < 0 ? opts.length : i) % VOTE_COLORS.length])}${esc(k)}: ${tally[k]}</span>`; });
+  const none = dots.filter((d) => d.choice == null).length;
+  if (none) items.push(`<span>${sw(NO_VOTE)}${esc(tr('endmap.none'))}: ${none}</span>`);
+  $('#endMapLegend').innerHTML = items.join('');
+  c.setAttribute?.('aria-label', tr('endmap.aria', { list: keys.map((k) => `${k} ${tally[k]}`).join(', ') }));
 }
 
 // PR 10: the way-marker. A ring where you're going, or an arrow at the edge when it's off screen.
@@ -874,7 +948,8 @@ function renderVillage(sim, force) {
   if (force || !state.villageAt || performance.now() - state.villageAt > 1000 || state.villageFor !== sim) {
     state.villageAt = performance.now();
     state.villageFor = sim;
-    tab.innerHTML = villageTabHtml(sim, { esc });
+    tab.innerHTML = `<button id="villageMapBtn" class="village-map-btn">${esc(tr('village.openMap'))}</button>` + villageTabHtml(sim, { esc });
+    $('#villageMapBtn').onclick = () => openMap();
     const c = $('#webCanvas');
     c.onpointerdown = (e) => { const v = hitWeb(c, e.clientX, e.clientY); if (v) { state.selected = v; renderVillage(sim, true); } };
     const big = document.querySelector('#webBigBtn');
@@ -1372,6 +1447,7 @@ function showEnd(g) {
   $('#reportDownload').onclick = () => downloadJson(rep, `hamlet-nexus-report-${rep.seed}.json`);
   try { state.recap.show(g); } catch (err) { console.warn('recap card', err); }
   renderDaily(sim, g).catch((err) => console.warn('daily', err));
+  try { paintVoteMap(sim); } catch (err) { console.warn('vote map', err); }
   $('#endScreen').hidden = false;
 }
 

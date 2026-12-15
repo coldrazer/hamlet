@@ -10,6 +10,7 @@ import { DemoProvider } from './providers.js';
 import { Metrics } from './metrics.js';
 import { DEFAULT_CONFIG, DEFAULT_SETTINGS, DEMO_SEED } from './config.js';
 import { GOODS } from './villagers.js';
+import * as village from './village.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const DAY_REAL_SEC = 360; // six real minutes per in-game day
@@ -33,7 +34,19 @@ export class Sim {
     this.provider = opts.provider || null; // live provider, if any
     this.metrics = new Metrics();
     this.world = buildWorld(this.seed);
-    this.errand = ERRANDS[opts.errand || 'peacemaker'];
+    this.scenario = opts.scenario || null; // a player-made errand (add-on 15)
+    this.errand = this.scenario ? village.makeCustomErrand(this.scenario, ERRANDS) : ERRANDS[opts.errand || 'peacemaker'];
+    this.castEdits = opts.castEdits || null;
+    // Village life has its own dice so the sim's own dice replay unchanged.
+    this.vrng = makeRng((this.seed ^ 0x51f15e) >>> 0);
+    this.weather = 'sun';
+    this.ripples = [];
+    this.quests = [];
+    this.questSeq = 0;
+    this.playerClaims = [];
+    this.liesCaught = 0;
+    this.nightLog = [];
+    this.notes = '';
     this.listeners = {};
     this.clock = 0;
     this.time = 11 * 60 + 15; // Day 1, 11:15
@@ -61,6 +74,7 @@ export class Sim {
     this.gameOver = null;
 
     this.villagers = CAST.map((d) => makeVillager(d, this.rng));
+    if (this.castEdits) village.applyCastEdits(this.villagers, this.castEdits);
     this.byId = Object.fromEntries(this.villagers.map((v) => [v.id, v]));
     this.player = { id: 'player', name: 'the stranger', first: 'Stranger', role: 'traveller', x: 18, y: 16, path: [], input: { x: 0, y: 0 }, coins: 20, inventory: {}, rumors: new Set(), isPlayer: true, stats: { lastLane: null, lastModel: '' } };
 
@@ -76,12 +90,18 @@ export class Sim {
     // The chapel box culprit is fixed on the demo seed so a demo replays.
     const suspects = ['rook', 'elric', 'liesel', 'nils', 'juniper'];
     this.culprit = this.seed === DEMO_SEED ? 'juniper' : this.rng.pick(suspects);
+    if (this.scenario?.culprit) this.culprit = this.scenario.culprit;
     this.witness = this.rng.pick(['juniper', 'pip', 'ines', 'hugo', 'maud'].filter((id) => id !== this.culprit));
 
     // Gossip already going round when the player arrives.
     this.seedRumor('mabel', 'Mabel short-weighted Tobin’s flour', 'tobin', ['tobin', 'pip', 'odile'], true);
     this.seedRumor('liesel', 'Liesel undercut Sela’s cloth at market', 'sela', ['sela', 'agnes'], true);
     this.seedRumor('rook', 'Rook stole apples from Dame Hester’s tree', 'hester', ['hester', 'corwin'], true);
+    for (const r of this.scenario?.rumors || []) {
+      const pool = this.vrng.shuffle(this.villagers.filter((v) => v.id !== r.about).map((v) => v.id));
+      this.seedRumor(r.about, r.claim, pool[0], pool.slice(0, r.knowers), false);
+    }
+    this.weather = village.rollWeather(this, 1);
 
     const hour = this.hour();
     for (const v of this.villagers) {
@@ -185,6 +205,7 @@ export class Sim {
     if (l.rumors.has(r.id)) return;
     l.rumors.add(r.id);
     r.heard++;
+    if (teller) village.addRipple(this, teller, l, r);
     const trust = teller ? this.opinion(l, teller) : 0;
     const cred = clamp(0.35 + trust / 150 + l.traits.gossip * 0.15, 0.05, 1) * weight;
     if (r.about && r.about !== l.id && this.byId[r.about]) {
@@ -230,7 +251,7 @@ export class Sim {
     this.bubbles = this.bubbles.filter((b) => b.until > this.clock);
     if (this.playerOffer && this.clock > this.playerOffer.expires) { this.playerOffer = null; this.emit('offer', null); }
     this.tension += ((this.grudgeHeat() - this.tension) * 0.002) * sdt;
-    if (this.reputation() < -40) this.end(false, 'The village has had enough of you. Corwin walks you to the bridge and tells you not to come back.');
+    if (this.reputation() < -40) this.end(false, 'The village has had enough of you. Corwin walks you to the bridge and tells you not to come back.', true);
   }
   grudgeHeat() { return clamp(this.villagers.reduce((s, v) => s + v.grudges.reduce((x, g) => x + g.weight, 0), 0) * 14, 0, 100); }
 
@@ -254,6 +275,9 @@ export class Sim {
       v.x = p.x; v.y = p.y; v.path = []; v.goalKey = v.home; v.override = null;
       v.mood = v.mood * 0.5 + 0.05;
     }
+    if (d < 3) village.nightEvent(this, d);
+    const w = village.setWeather(this, d + 1);
+    this.chronicle(`Day ${d + 1} weather: ${village.WEATHER[w].label}.`, 'weather');
     this.emit('day', this.day());
   }
 
@@ -308,6 +332,7 @@ export class Sim {
     });
     once('gather', d === 3 && m >= 18 * 60 + 30, () => {
       this.meeting.phase = 'gathering';
+      village.expireQuests(this);
       for (const v of this.villagers) if (!v.visitor) this.sendTo(v, 'meeting', 3600);
       this.chronicle('The chapel bell rings for the village meeting.', 'beat');
     });
@@ -355,9 +380,11 @@ export class Sim {
     this.end(win, reason);
   }
 
-  end(win, reason) {
+  end(win, reason, sentAway = false) {
     if (this.gameOver) return;
-    this.gameOver = { win, reason, tally: this.meeting.tally || null, measures: this.measures(), summary: this.metrics.summary(), day: this.day(), time: this.clockText() };
+    const tally = this.meeting.tally || null;
+    const ending = village.pickEnding(this, win, tally, sentAway);
+    this.gameOver = { win, reason, tally, measures: this.measures(), summary: this.metrics.summary(), day: this.day(), time: this.clockText(), ending, endingTitle: village.ENDINGS[ending].title, endingLine: village.ENDINGS[ending].line, liesCaught: this.liesCaught, favours: this.quests.filter((q) => q.status === 'done').length };
     this.chronicle((win ? 'You succeeded. ' : 'You failed. ') + reason, 'end');
     this.emit('gameover', this.gameOver);
   }
@@ -396,7 +423,7 @@ export class Sim {
     if (this.clock < v.pauseUntil) return;
     const hour = this.hour();
     v.asleep = (hour < 6.5 || hour >= 21.5) && this.whereIs(v) === v.home;
-    let key = v.override && v.override.until > this.clock ? v.override.key : scheduledPlace(v, hour);
+    let key = v.override && v.override.until > this.clock ? v.override.key : village.weatherPlace(this, v, scheduledPlace(v, hour), hour);
     if (this.meeting.phase === 'gathering' || this.meeting.phase === 'voting') key = v.visitor ? 'stalls' : 'meeting';
     if (key !== v.goalKey) {
       v.goalKey = key;
@@ -577,23 +604,35 @@ export class Sim {
         const about = this.byId[payload.aboutId];
         if (!about) return { ok: false, why: 'Pick someone to talk about' };
         const claim = payload.tone === 'praise' ? `${about.first} is honest and kind, says the stranger` : payload.tone === 'blame' ? `${about.first} emptied the chapel box, says the stranger` : `${about.first} cheats people, says the stranger`;
-        rumor = this.newRumor(about.id, claim, 'player', payload.tone === 'blame' ? 'theft' : null);
+        const tone = payload.tone === 'praise' || payload.tone === 'blame' ? payload.tone : 'smear';
+        const earlier = village.checkLie(this, v, about.id, tone);
+        rumor = [...this.rumors.values()].find((x) => x.source === 'player' && x.claim === claim) || this.newRumor(about.id, claim, 'player', payload.tone === 'blame' ? 'theft' : null);
         this.player.rumors.add(rumor.id);
+        village.recordClaim(this, v, about.id, tone, rumor.id, claim.replace(/, says the stranger$/, ''));
+        if (earlier) { village.catchLie(this, v, earlier); plan.caughtLie = earlier.text; extra.ctx.caughtLie = earlier.text; }
       }
       if (!rumor) return { ok: false, why: 'No such news' };
       plan.playerText = rumor.claim;
       extra.ctx.spreadRumor = rumor.id;
+    }
+    if (act === 'give' || act === 'deliver') {
+      const q = village.questFor(this, v, act === 'give' ? 'fetch' : 'word');
+      if (!q) return { ok: false, why: act === 'give' ? `${v.first} hasn’t asked you for anything you’re carrying` : `You have no message for ${v.first}` };
+      village.completeQuest(this, q, v);
+      plan.good = q.good; plan.message = q.message; plan.from = this.byId[q.giver].first;
+      extra.ctx.quest = q.id;
     }
     if (act === 'plead') v.pleaded = (v.pleaded || 0) + 1;
     const note = {
       chat: 'stopped to chat', ask_news: 'asked me for news', plead: `asked me to back them: ${this.errand.pitch}`,
       gift: 'gave me 3 coins', buy: `wanted to buy ${plan.good || 'goods'}`, spread: `told me "${plan.playerText.replace(/, says the stranger$/, '')}"`,
       say: `said "${(payload.text || '').slice(0, 80)}"`,
+      give: `brought me the ${plan.good} I asked for`, deliver: `brought me a message from ${plan.from}`,
     }[act];
     if (note) { v.playerToday.push(note); if (v.playerToday.length > 12) v.playerToday.shift(); }
     this.playerMove(act === 'spread' ? `Told ${v.first}: “${plan.playerText.replace(/, says the stranger$/, '')}”` : act === 'plead' ? `Asked ${v.first} for support`
       : act === 'gift' ? `Gave ${v.first} 3 coins` : act === 'say' ? `Said to ${v.first}: “${(payload.text || '').slice(0, 60)}”` : act === 'ask_news' ? `Asked ${v.first} for news`
-      : act === 'buy' ? `Tried to buy ${plan.good} from ${v.first}` : `Chatted with ${v.first}`, act);
+      : act === 'buy' ? `Tried to buy ${plan.good} from ${v.first}` : act === 'give' ? `Brought ${v.first} ${plan.good}` : act === 'deliver' ? `Gave ${v.first} ${plan.from}’s message` : `Chatted with ${v.first}`, act);
     v.pauseUntil = this.clock + 4;
     v.path = [];
     v.goalKey = null;
@@ -607,6 +646,7 @@ export class Sim {
     const yes = reply.action === 'warm' || reply.action === 'ally';
     const no = reply.action === 'cool' || reply.action === 'refuse' || reply.action === 'insult';
     if (req.act === 'chat' && !no) this.adjustOpinion(v, this.player, 2);
+    if ((req.act === 'chat' || req.act === 'ask_news') && !no) village.maybeOfferQuest(this, v);
     if (req.act === 'spread') {
       const rumor = this.rumors.get(req.ctx.spreadRumor);
       if (rumor) this.learnRumor(v, rumor, this.player, yes ? 1.2 : no ? 0.3 : 0.7);
@@ -654,6 +694,38 @@ export class Sim {
     return { ok: true, lane, model: String(res.servedModel || model).split('/').pop(), latencyMs: res.latencyMs, cost: rec.cost, say: reply.say || '(no reply)', action: reply.action || 'none', simulated: res.simulated, tokens: (res.usage.completion_tokens || 0) };
   }
 
+  // ---------- save and load (add-on 12) ----------
+  // Everything needed to carry on later. Calls in flight are dropped, the
+  // world is rebuilt from the seed, and what-if replays start fresh.
+  toSave() {
+    const skip = new Set(['listeners', 'provider', 'world', 'demo', 'whatIfDemo', 'rng', 'vrng', 'errand', 'byId', 'pending', 'inFlight', 'bubbles', 'ripples', 'routerLog', 'metrics', 'playerOffer']);
+    const body = {};
+    for (const [k, v] of Object.entries(this)) if (!skip.has(k)) body[k] = v;
+    body.villagers = this.villagers.map((v) => ({ ...v, busy: false, thinking: null, queued: null, bubble: null }));
+    body.routerLog = this.routerLog.slice(-80).map(({ req, ...rest }) => rest);
+    body.metrics = { total: this.metrics.total, calls: this.metrics.calls.slice(-600) };
+    body.errandId = this.errand.id;
+    body.rng = { sim: this.rng.state(), village: this.vrng.state(), demo: this.demo.rng.state(), whatIf: this.whatIfDemo.rng.state() };
+    return { v: SAVE_VERSION, savedAt: Date.now(), label: `${this.errand.title}, Day ${this.day()} ${this.clockText()}`, sim: JSON.parse(JSON.stringify(body, saveReplacer)) };
+  }
+
+  static fromSave(save, opts = {}) {
+    if (!save || save.v !== SAVE_VERSION || !save.sim) throw new Error('This save is from another version of Hamlet.');
+    const data = JSON.parse(JSON.stringify(save.sim), saveReviver);
+    const sim = new Sim({ ...opts, seed: data.seed, errand: data.errandId, scenario: data.scenario || null, castEdits: data.castEdits || null, settings: { ...data.settings, ...(opts.settings || {}) } });
+    const { rng, metrics, errandId, settings, ...rest } = data;
+    Object.assign(sim, rest);
+    sim.byId = Object.fromEntries(sim.villagers.map((v) => [v.id, v]));
+    sim.metrics.total = metrics.total;
+    sim.metrics.calls = metrics.calls;
+    sim.rng.setState(rng.sim); sim.vrng.setState(rng.village); sim.demo.rng.setState(rng.demo); sim.whatIfDemo.rng.setState(rng.whatIf);
+    sim.pending = []; sim.inFlight = 0; sim.bubbles = []; sim.ripples = []; sim.playerOffer = null;
+    for (const v of sim.villagers) { v.busy = false; v.thinking = null; v.queued = null; if (v.nextThink < sim.clock) v.nextThink = sim.clock + 0.5; }
+    sim.player.input = { x: 0, y: 0 };
+    sim.chronicle(`Game loaded: ${save.label}.`, 'beat');
+    return sim;
+  }
+
   acceptOffer() {
     const o = this.playerOffer;
     if (!o) return { ok: false };
@@ -682,6 +754,20 @@ export class Sim {
   }
 }
 
+const SAVE_VERSION = 1;
+function saveReplacer(k, val) {
+  if (val instanceof Set) return { __set: [...val] };
+  if (val instanceof Map) return { __map: [...val] };
+  return val;
+}
+function saveReviver(k, val) {
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    if (Array.isArray(val.__set) && Object.keys(val).length === 1) return new Set(val.__set);
+    if (Array.isArray(val.__map) && Object.keys(val).length === 1) return new Map(val.__map);
+  }
+  return val;
+}
+
 function playerLine(act, plan, v, sim) {
   switch (act) {
     case 'chat': return `Good day, ${v.first}.`;
@@ -691,6 +777,8 @@ function playerLine(act, plan, v, sim) {
     case 'gift': return `Here, ${v.first}. Three coins, for your trouble.`;
     case 'buy': return `I’d buy some ${plan.good}, ${v.first}.`;
     case 'say': return plan.playerText;
+    case 'give': return `Here’s the ${plan.good} you wanted, ${v.first}.`;
+    case 'deliver': return `${plan.from} asked me to tell you: ${plan.message}.`;
     default: return '…';
   }
 }

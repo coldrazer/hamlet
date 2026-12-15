@@ -11,6 +11,9 @@ import { createWhatIf } from './ui/whatif.js';
 import { wireRecap } from './ui/recap.js';
 import { wireStick, wireInstall } from './ui/touch.js';
 import { nexusReport, reportHtml, downloadJson } from './ui/nexus.js';
+import { store, drawWeb, hitWeb, villageTabHtml, journalHtml, openCastEditor, openScenarioEditor } from './ui/village.js';
+import { WEATHER, ENDINGS, dailyRound, hhmm, questFor, scenarioCode, parseScenarioCode } from './core/village.js';
+import { scheduledPlace } from './core/villagers.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -48,6 +51,7 @@ async function boot() {
     }
   } catch { /* static host: demo only */ }
   buildStart();
+  readPlayCode();
   wireInput();
   state.whatIf = createWhatIf({ $, esc, usd, ms, intentLabel: INTENT_LABEL, getSim: () => state.sim });
   state.recap = wireRecap({ $, toast, getSim: () => state.sim });
@@ -59,7 +63,11 @@ async function boot() {
 function buildStart() {
   const cards = $('#errandCards');
   cards.innerHTML = '';
-  for (const e of Object.values(ERRANDS)) {
+  const custom = store.get('hamlet.scenario', null);
+  const list = Object.values(ERRANDS).map((e) => ({ ...e }));
+  if (custom) list.push({ id: 'custom', title: `Yours: ${custom.title}`, blurb: custom.blurb || custom.motion });
+  if (state.errand === 'custom' && !custom) state.errand = 'watch';
+  for (const e of list) {
     const b = document.createElement('button');
     b.innerHTML = `<b>${esc(e.title)}</b><span>${esc(e.blurb)}</span>`;
     b.className = e.id === state.errand ? 'on' : '';
@@ -75,7 +83,19 @@ function buildStart() {
   };
   sel.onchange = note;
   note();
-  $('#startBtn').onclick = startGame;
+  $('#startBtn').onclick = () => startGame();
+  const save = store.get('hamlet.save', null);
+  $('#continueBtn').hidden = !save;
+  if (save) $('#continueBtn').textContent = `Continue: ${save.label}`;
+  $('#continueBtn').onclick = () => loadGame();
+  $('#castBtn').onclick = () => openCastEditor({ $, esc, toast });
+  $('#scenarioBtn').onclick = () => openScenarioEditor({ $, esc, toast, onSaved: (sc) => { state.errand = sc ? 'custom' : 'watch'; buildStart(); } });
+  $('#codeBtn').onclick = () => {
+    const c = parseScenarioCode($('#codeInput').value);
+    if (!c) return toast('That code didn’t work. It looks like HAM-XY-WN.', 'warn');
+    applyCode(c);
+    toast(`Code loaded: ${ERRANDS[c.errand].title}, seed ${c.seed}, effort ${c.effort}.`);
+  };
   $('#againBtn').onclick = () => { $('#endScreen').hidden = true; $('#startScreen').hidden = false; };
 }
 
@@ -85,7 +105,14 @@ function startGame() {
   state.settings.effort = $('#startEffort').value;
   if (state.serverCaps) state.settings.sessionCapUsd = state.serverCaps.sessionUsd;
   const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
-  const sim = new Sim({ seed, errand: state.errand, settings: state.settings, provider, config: state.serverModels ? { models: state.serverModels } : undefined });
+  const scenario = state.errand === 'custom' ? store.get('hamlet.scenario', null) : null;
+  const castEdits = store.get('hamlet.cast', null);
+  const sim = new Sim({ seed, errand: scenario ? undefined : state.errand, scenario, castEdits, settings: state.settings, provider, config: state.serverModels ? { models: state.serverModels } : undefined });
+  begin(sim);
+}
+
+// Wire a new or loaded sim to the page.
+function begin(sim) {
   state.sim = sim;
   state.settings = sim.settings;
   state.selected = null;
@@ -97,7 +124,11 @@ function startGame() {
   sim.on('notice', (n) => toast(n, 'warn'));
   sim.on('offer', (o) => showOffer(o));
   sim.on('gameover', (g) => setTimeout(() => showEnd(g), 1200));
-  sim.on('day', (d) => toast(`Day ${d} begins.`));
+  sim.on('day', (d) => {
+    toast(`Day ${d} begins. ${WEATHER[sim.weather]?.label || ''}.`);
+    if (store.set('hamlet.save', sim.toSave())) toast('Saved. You can carry on from here later.');
+  });
+  sim.on('quest', (q) => toast(q.status === 'done' ? `Favour done for ${sim.byId[q.giver].first}.` : `${sim.byId[q.giver].first} asked a favour. It’s in your Journal.`));
   let lastFallbackToast = -99;
   sim.on('fallback', (f) => {
     if (sim.clock - lastFallbackToast < 20) return;
@@ -117,6 +148,35 @@ function startGame() {
   prerender(sim);
   renderSettings();
   setTab(state.tab);
+}
+
+function loadGame() {
+  const save = store.get('hamlet.save', null);
+  if (!save) return toast('No saved game in this browser.', 'warn');
+  try {
+    const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
+    const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });
+    begin(sim);
+    toast(`Loaded: ${save.label}.`);
+  } catch (err) {
+    toast(`That save couldn’t be loaded: ${err.message}`, 'warn');
+  }
+}
+
+function applyCode(c) {
+  state.errand = c.errand;
+  $('#startSeed').value = String(c.seed);
+  $('#startEffort').value = c.effort;
+  buildStart();
+}
+
+// ?play=HAM-XXXX-WN fills in the start screen.
+function readPlayCode() {
+  try {
+    const q = new URLSearchParams(location.search || '').get('play');
+    const c = parseScenarioCode(q);
+    if (c) { applyCode(c); $('#codeInput').value = q; $('#modeNote').textContent = `Playing code ${q}: ${ERRANDS[c.errand].title}, seed ${c.seed}. ` + $('#modeNote').textContent; }
+  } catch { /* no location */ }
 }
 
 // ---------- drawing ----------
@@ -225,9 +285,11 @@ function draw(now) {
     const t = now / 600;
     for (let y = 0; y < H; y++) { const x = 36 + Math.round(1.2 * Math.sin(y / 3.5)); if (y === 15 || y === 24) continue; ctx.fillRect((x - 1) * TILE + ((t * 8 + y * 5) % 40), y * TILE + 6, 6, 1); }
   }
+  drawRipples(sim);
   // People, sorted by y.
   const people = [...sim.villagers, sim.player].sort((a, b) => a.y - b.y);
   for (const p of people) drawPerson(p, now);
+  drawWeather(sim, now);
   // Night and dusk.
   const h = sim.hour();
   let a = 0, col = '20,20,60';
@@ -253,6 +315,55 @@ function draw(now) {
     }
   }
   for (const b of sim.bubbles) drawBubble(cam, b, fs);
+}
+
+// Gossip ripples: an arc from teller to listener that fades in 2.5 s.
+function drawRipples(sim) {
+  if (!state.settings.showMarkers) return;
+  for (const r of sim.ripples) {
+    const age = sim.clock - r.t;
+    if (age > 2.5 || age < 0) continue;
+    const a = 1 - age / 2.5;
+    const x1 = r.fx * TILE + 8, y1 = r.fy * TILE + 4, x2 = r.tx * TILE + 8, y2 = r.ty * TILE + 4;
+    const mx = (x1 + x2) / 2, my = Math.min(y1, y2) - 12 - Math.hypot(x2 - x1, y2 - y1) * 0.25;
+    ctx.strokeStyle = r.theft ? `rgba(255,90,90,${a})` : r.s < 0 ? `rgba(240,140,80,${a})` : r.s > 0 ? `rgba(140,220,140,${a})` : `rgba(241,230,210,${a * 0.8})`;
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 2]);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(mx, my, x2, y2); ctx.stroke();
+    ctx.setLineDash([]);
+    const t = Math.min(1, age / 0.8);
+    const px = (1 - t) * (1 - t) * x1 + 2 * (1 - t) * t * mx + t * t * x2, py = (1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * my + t * t * y2;
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(px, py, 1.8, 0, 7); ctx.fill();
+  }
+}
+
+function drawWeather(sim, now) {
+  const w = sim.weather;
+  if (w === 'rain') {
+    ctx.fillStyle = 'rgba(30,40,70,0.18)'; ctx.fillRect(0, 0, W * TILE, H * TILE);
+    if (state.settings.reducedMotion) return;
+    ctx.strokeStyle = 'rgba(180,200,230,0.35)'; ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    const t = now / 1000;
+    for (let i = 0; i < 260; i++) {
+      const x = ((i * 97.3) % (W * TILE)) + ((t * 40) % 16);
+      const y = ((i * 53.7 + t * 260) % (H * TILE));
+      ctx.moveTo(x, y); ctx.lineTo(x - 2, y + 7);
+    }
+    ctx.stroke();
+  } else if (w === 'fog') {
+    const t = state.settings.reducedMotion ? 0 : now / 4000;
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = 'rgba(220,220,215,0.10)';
+      const y = ((i * 97 + t * 30) % (H * TILE + 80)) - 40;
+      ctx.fillRect(0, y, W * TILE, 60);
+    }
+    ctx.fillStyle = 'rgba(210,210,205,0.12)'; ctx.fillRect(0, 0, W * TILE, H * TILE);
+  } else if (w === 'festival') {
+    // Bunting across the plaza.
+    const cols = ['#e05a5a', '#f0c050', '#5ab0e0', '#80c060'];
+    for (let i = 0; i < 18; i++) { ctx.fillStyle = cols[i % 4]; const x = (14 + i) * TILE, y = 11 * TILE + Math.sin(i / 2) * 3; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 8, y); ctx.lineTo(x + 4, y + 7); ctx.fill(); }
+  }
 }
 
 function drawPerson(p, now) {
@@ -342,7 +453,7 @@ function loop(now) {
 // ---------- HUD and panels ----------
 function refreshHud() {
   const sim = state.sim;
-  $('#clock').textContent = `Day ${sim.day()} · ${sim.clockText()}`;
+  $('#clock').textContent = `Day ${sim.day()} · ${sim.clockText()} · ${WEATHER[sim.weather]?.label || ''}`;
   const m = sim.measures();
   const tone = (v, good) => (good ? (v >= 50 ? 'var(--good)' : 'var(--warn)') : v > 55 ? 'var(--bad)' : 'var(--ink)');
   $('#meters').innerHTML = [
@@ -394,6 +505,35 @@ function refreshPanel(force) {
   else if (t === 'chronicle') renderList('#tab-chronicle', sim.chronicleLog.slice(-80).reverse().map((e) => `<li class="${e.kind}"><span class="at">${e.at}</span>${esc(e.text)}</li>`));
   else if (t === 'talklog') renderList('#tab-talklog', sim.talkLog.slice(-80).reverse().map((l) => `<li><span class="at">${l.at}</span>${l.lane ? `<span class="lane ${l.lane}"></span> ` : ''}<b>${esc(l.who)}</b>${l.to ? ' → ' + esc(l.to) : ''}: ${esc(l.text)}${l.model && l.model !== '-' ? ` <span class="badge ${l.lane || ''}">${esc(l.model)}</span>` : ''}</li>`));
   else if (t === 'inspect') renderInspect(sim);
+  else if (t === 'village') renderVillage(sim, force);
+  else if (t === 'journal') renderJournal(sim, force);
+}
+
+function renderVillage(sim, force) {
+  const tab = $('#tab-village');
+  // Rebuild the text once a second; the web redraws every refresh.
+  if (force || !state.villageAt || performance.now() - state.villageAt > 1000 || state.villageFor !== sim) {
+    state.villageAt = performance.now();
+    state.villageFor = sim;
+    tab.innerHTML = villageTabHtml(sim, { esc });
+    const c = $('#webCanvas');
+    c.onpointerdown = (e) => { const v = hitWeb(c, e.clientX, e.clientY); if (v) { state.selected = v; renderVillage(sim, true); } };
+  }
+  drawWeb($('#webCanvas'), sim, state.selected?.id);
+}
+
+function renderJournal(sim, force) {
+  const tab = $('#tab-journal');
+  const notes = document.querySelector('#journalNotes');
+  // Don't rebuild under someone typing.
+  if (!force && notes && document.activeElement === notes) return;
+  const key = `${sim.quests.length}:${sim.quests.filter((q) => q.status === 'done').length}:${sim.player.rumors.size}:${sim.playerClaims.length}:${sim.liesCaught}:${sim.nightLog.length}`;
+  if (!force && state.journalKey === key && state.journalFor === sim) return;
+  state.journalKey = key;
+  state.journalFor = sim;
+  tab.innerHTML = journalHtml(sim, { esc });
+  $('#journalNotes').oninput = (e) => { sim.notes = e.target.value.slice(0, 2000); };
+  $('#journalNotes').onkeydown = (e) => e.stopPropagation();
 }
 
 function renderList(sel, items) { $(sel).innerHTML = `<ul class="log">${items.join('') || '<li class="muted">Nothing yet.</li>'}</ul>`; }
@@ -498,7 +638,11 @@ function renderInspect(sim) {
     <h3>Likes least</h3>${ops.slice(-3).reverse().map(fmt).join('')}
     <h3>Has heard</h3>${rumors.length ? rumors.slice(-6).map((r) => `<div class="small">“${esc(r.claim)}”</div>`).join('') : '<div class="small muted">No news.</div>'}
     <h3>Remembers about you</h3>${(v.playerMemory || []).length ? v.playerMemory.slice().reverse().map((m) => `<div class="small">Day ${m.day}: ${esc(m.text)}</div>`).join('') : '<div class="small muted">Nothing yet. Villagers think back on you at nightfall.</div>'}
+    <h3>Daily round</h3><div class="small round">${dailyRound(v, scheduledPlace, (k) => sim.placeName(k)).map((r) => `<span>${hhmm(r.from)} ${esc(r.name)}</span>`).join(' → ')}</div>
+    <div class="small muted">${sim.weather === 'rain' ? 'Rain today: people who’d stand outside go to the tavern. ' : ''}Now at ${esc(sim.placeName(sim.whereIs(v)))}.</div>
+    <button id="findBtn">Walk to ${esc(v.first)}</button>
     <h3>Remembers</h3>${v.memory.slice(-6).reverse().map((m) => `<div class="small">${esc(m)}</div>`).join('') || '<div class="small muted">Nothing yet.</div>'}`;
+  $('#findBtn').onclick = () => { if (!sim.walkPlayerTo(Math.round(v.x), Math.round(v.y) + 1)) sim.walkPlayerTo(Math.round(v.x), Math.round(v.y)); };
 }
 
 function renderSettings() {
@@ -519,7 +663,7 @@ function renderSettings() {
     seg('showMarkers', [[true, 'Show lane markers'], [false, 'Hide']], 'Markers', 'Circle = fast lane, diamond = strong lane.') +
     seg('reducedMotion', [[false, 'Normal motion'], [true, 'Reduced motion']], 'Motion') +
     seg('textSize', [[1, 'Normal text'], [1.25, 'Large text']], 'Text') +
-    `<div class="setting"><button id="newGameBtn">New game</button></div>`;
+    `<div class="setting"><span class="label">Your game</span><div class="row"><button id="saveBtn">Save now</button><button id="loadBtn">Load last save</button><button id="newGameBtn">New game</button></div><div class="small muted">Hamlet also saves on its own at the start of each day, in this browser only. Live calls in flight are dropped when you load.</div></div>`;
   $('#tab-settings').querySelectorAll('.seg').forEach((g) => g.querySelectorAll('button').forEach((b) => b.onclick = () => {
     const key = g.dataset.key;
     let v = b.dataset.v;
@@ -531,7 +675,9 @@ function renderSettings() {
     document.body.classList.toggle('reduced', !!st.reducedMotion);
     renderSettings();
   }));
-  $('#newGameBtn').onclick = () => { $('#startScreen').hidden = false; };
+  $('#newGameBtn').onclick = () => { buildStart(); $('#startScreen').hidden = false; };
+  $('#saveBtn').onclick = () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); };
+  $('#loadBtn').onclick = () => loadGame();
 }
 
 // ---------- talking ----------
@@ -546,6 +692,10 @@ function openTalk(v) {
     ['chat', 'Chat'], ['ask_news', 'Ask for news'], ['spread', 'Tell them…'], ['plead', `Ask for support`],
     ['gift', 'Give 3 coins'], ...(v.makes ? [['buy', `Buy ${v.makes}`]] : []), ['say', 'Say…'],
   ];
+  const fq = questFor(sim, v, 'fetch');
+  if (fq) acts.unshift(['give', `Give ${fq.good}`]);
+  const word = questFor(sim, v, 'word');
+  if (word) acts.unshift(['deliver', `Pass on ${sim.byId[word.giver].first}’s message`]);
   $('#talkActions').innerHTML = acts.map(([a, l]) => `<button data-act="${a}">${esc(l)}</button>`).join('');
   $('#talkActions').querySelectorAll('button').forEach((b) => b.onclick = () => talkAct(b.dataset.act));
   $('#talkSub').hidden = true;
@@ -616,6 +766,17 @@ function showEnd(g) {
   const s = g.summary;
   $('#endTitle').textContent = g.win ? `${sim.errand.title}: you did it` : `${sim.errand.title}: not this time`;
   $('#endReason').textContent = g.reason;
+  const found = store.get('hamlet.endings', {});
+  const fresh = g.ending && !found[g.ending];
+  if (g.ending) { found[g.ending] = (found[g.ending] || 0) + 1; store.set('hamlet.endings', found); }
+  const code = scenarioCode({ seed: sim.seed, errand: sim.errand.custom ? 'custom' : sim.errand.id, effort: sim.settings.effort });
+  $('#endEnding').innerHTML = g.ending ? `<b>${esc(g.endingTitle)}</b>${fresh ? ' <span class="tag">new ending</span>' : ''} <span class="muted">${esc(g.endingLine)} Endings found: ${Object.keys(found).length} of ${Object.keys(ENDINGS).length}.</span>${g.favours ? ` <span class="muted">Favours done: ${g.favours}.</span>` : ''}` : '';
+  $('#endCode').innerHTML = code ? `Replay this village with code <b>${code}</b> <button id="copyCode">Copy link</button>` : 'Share your errand from the start screen with its HAMS1 code.';
+  if (code) $('#copyCode').onclick = async () => {
+    const url = `${location.origin || ''}${location.pathname || ''}?play=${code}`;
+    try { await navigator.clipboard.writeText(url); toast('Link copied.'); } catch { toast(url); }
+  };
+  if (store.get('hamlet.save', null)?.sim?.seed === sim.seed) store.del('hamlet.save');
   $('#endStats').innerHTML = `<div class="stats">
     <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
     <div class="stat"><div class="k">Fast lane</div><div class="v">${(s.fastShare * 100).toFixed(0)}%</div></div>

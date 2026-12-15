@@ -53,6 +53,8 @@
       <button data-tab="chronicle">Chronicle</button>
       <button data-tab="talklog">Talk</button>
       <button data-tab="inspect">Villager</button>
+      <button data-tab="village">Village</button>
+      <button data-tab="journal">Journal</button>
       <button data-tab="settings">Settings</button>
     </nav>
     <div class="tab on" id="tab-models"></div>
@@ -60,6 +62,8 @@
     <div class="tab" id="tab-chronicle"></div>
     <div class="tab" id="tab-talklog"></div>
     <div class="tab" id="tab-inspect"><p class="muted">Tap a villager to see what they think.</p></div>
+    <div class="tab" id="tab-village"></div>
+    <div class="tab" id="tab-journal"></div>
     <div class="tab" id="tab-settings"></div>
   </aside>
 </main>
@@ -76,7 +80,12 @@
       <label>Seed <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
     </div>
     <p class="muted small" id="modeNote"></p>
-    <button id="startBtn" class="primary">Enter the village</button>
+    <div class="row start-actions"><button id="startBtn" class="primary">Enter the village</button><button id="continueBtn" hidden>Continue</button></div>
+    <details class="start-more">
+      <summary>Make it your own</summary>
+      <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>
+      <div class="row"><input id="codeInput" placeholder="Village code, like HAM-XY-WN" autocomplete="off"><button id="codeBtn">Use code</button></div>
+    </details>
     <p class="muted small">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
   </div>
 </div>
@@ -85,7 +94,9 @@
   <div class="card endcard">
     <h1 id="endTitle"></h1>
     <p id="endReason"></p>
+    <p id="endEnding" class="small"></p>
     <div id="endStats"></div>
+    <p id="endCode" class="small"></p>
     <div id="endReport"></div>
     <div id="recap">
       <img id="recapImg" alt="Recap card for this game">
@@ -103,6 +114,14 @@
     <div class="wi-grid"><div id="wiOrig"></div><div id="wiOther"></div></div>
     <p class="small muted" id="wiVerdict"></p>
     <div class="row"><button id="wiAgain">Ask again</button><button id="wiClose" class="primary">Back to the village</button></div>
+  </div>
+</div>
+
+<div id="editor" class="overlay" hidden>
+  <div class="card wide">
+    <div class="row" style="justify-content:space-between"><h2 id="editorTitle" style="margin:0"></h2><button id="editorClose" aria-label="Close">✕</button></div>
+    <div id="editorBody"></div>
+    <div class="row" id="editorActions"></div>
   </div>
 </div>
 

@@ -3,6 +3,7 @@
 // effect; the model only proposes.
 import { GOODS } from './villagers.js';
 import { PLOT_ACTIONS } from './router.js';
+import { villageNotes } from './village.js';
 
 export const ALLOWED = {
   muse: ['none', 'move_to'],
@@ -153,6 +154,7 @@ export function buildRequest(sim, v, plan, extra = {}) {
     v.memory.length ? `You remember:\n${v.memory.slice(-6).map((m) => '- ' + m).join('\n')}` : '',
     v.rumors.size ? `News you know:\n${[...v.rumors].slice(-4).map((id) => '- ' + sim.rumors.get(id).claim).join('\n')}` : '',
     v.grudges.length ? `Grudges: ${v.grudges.filter((g) => g.weight > 0.1).map((g) => `${sim.byId[g.to].name}, who ${g.reason}`).join('; ')}` : '',
+    typeof sim.weather === 'string' ? villageNotes(sim, v) : '',
     sim.errand ? `Village matter: the meeting on Day 3 at 19:00 will vote on: ${sim.errand.motion}` : '',
     `Task: ${INSTRUCTIONS[plan.intent](c)}`,
     `Allowed actions: ${allowed.join(', ')}.`,
@@ -188,7 +190,9 @@ function describePlayerAct(plan, sim) {
   switch (plan.act) {
     case 'chat': return 'stops to chat with you.';
     case 'ask_news': return 'asks you what news is going around. Share something with share_rumor if you know anything, or say you know nothing.';
-    case 'spread': return `tells you: "${plan.playerText}". Decide whether you believe them.`;
+    case 'spread': return `tells you: "${plan.playerText}". Decide whether you believe them.${plan.caughtLie ? ` But earlier the stranger told you: "${plan.caughtLie}". They are contradicting themselves, and you noticed.` : ''}`;
+    case 'give': return `brings you the ${plan.good} you asked them for. Thank them in your own way.`;
+    case 'deliver': return `brings you a message from ${plan.from}: "${plan.message}". React to it.`;
     case 'plead': return `asks you to back them at the meeting: ${sim.errand ? sim.errand.pitch : ''}. Say whether you're persuaded (warm or ally if yes, cool or refuse if no).`;
     case 'gift': return 'gives you 3 coins as a gift.';
     case 'buy': return `wants to buy ${plan.good || 'something'} from you. Make a trade_offer to the stranger.`;

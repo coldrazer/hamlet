@@ -36,6 +36,9 @@ const PLAYER = {
   gift: ['That’s kind of you. Truly.', 'Well! I won’t say no.'],
   sell: ['{good}? {price} coins.', 'For you, {price} coins a {good}.'],
   insulted: ['Mind your tongue, stranger.', 'Say that again and see.'],
+  caught: ['That’s not what you told me before, stranger.', 'Yesterday it was the other way round. Which is it?', 'You said different last time. I remember.'],
+  thanks: ['You remembered! Thank you.', 'Just what I needed. You’re a good sort.', 'Well, I owe you one, stranger.'],
+  message: ['Did they now? That’s good to hear.', 'Thank you for bringing that.', 'Tell them I said the same.'],
   question: ['Couldn’t tell you, stranger.', 'Ask at the tavern. Wren knows.', 'Depends who’s asking.'],
 };
 const CONFRONT = {
@@ -182,6 +185,7 @@ export class DemoProvider {
         return { ...p, say: `Since you ask: ${n.claim}.`, action: 'share_rumor', about: n.aboutFirst, claim: n.claim };
       }
       case 'spread': {
+        if (c.caughtLie) return { ...p, say: r.pick(PLAYER.caught), action: 'cool', mood: -0.2 };
         const believe = r.chance(0.35 + (fond ? 0.3 : 0) - (cold ? 0.25 : 0) + c.kindness * 0.1);
         return { ...p, say: r.pick(believe ? PLAYER.believe : PLAYER.doubt), action: believe ? 'warm' : 'cool' };
       }
@@ -195,6 +199,10 @@ export class DemoProvider {
         const price = Math.max(1, Math.round(c.fair * (1 + c.greed * r.range(0, 0.5))));
         return { ...p, say: fill(r.pick(PLAYER.sell), { good: c.good, price }), action: 'trade_offer', good: c.good, qty: 1, price };
       }
+      case 'give':
+        return { ...p, say: r.pick(PLAYER.thanks), action: 'warm', mood: 0.3 };
+      case 'deliver':
+        return { ...p, say: r.pick(PLAYER.message), action: 'warm', mood: 0.2 };
       case 'say': {
         const txt = req.playerText || '';
         if (NEGATIVE.test(txt)) return { ...p, say: r.pick(PLAYER.insulted), action: 'cool', mood: -0.3 };

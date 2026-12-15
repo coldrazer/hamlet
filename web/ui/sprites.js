@@ -58,9 +58,9 @@ export function personLook(p) {
     pal: {
       o: '#1a120c',
       s: p.isPlayer ? '#e8b896' : SKIN[h % SKIN.length],
-      h: p.isPlayer ? '#6a3a1a' : HAIR[(h >>> 2) % HAIR.length],
-      b: p.isPlayer ? '#f0b45a' : p.color || '#8a7a6a',
-      d: shade(p.isPlayer ? '#f0b45a' : p.color || '#8a7a6a', 0.7),
+      h: p.isCompanion ? '#2a2a2a' : p.isPlayer ? '#6a3a1a' : HAIR[(h >>> 2) % HAIR.length],
+      b: p.isCompanion ? '#5ab0f0' : p.isPlayer ? '#f0b45a' : p.color || '#8a7a6a', // add-on 49: the friend wears blue
+      d: shade(p.isCompanion ? '#5ab0f0' : p.isPlayer ? '#f0b45a' : p.color || '#8a7a6a', 0.7),
       l: '#4a3a2a',
       f: '#2a1e14',
       e: '#1a1410',

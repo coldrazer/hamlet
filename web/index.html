@@ -26,7 +26,7 @@
     <button id="speedBtn" title="Game speed">1×</button>
     <button id="zoomBtn" title="Zoom">Zoom</button>
     <button id="installBtn" hidden title="Install Hamlet to play offline">Install</button>
-    <button id="feedbackBtn" title="Send feedback">Feedback</button>
+    <button id="feedbackBtn" title="Send feedback" data-i18n="hud.feedback">Feedback</button>
   </div>
 </header>
 
@@ -52,19 +52,20 @@
       <div class="row"><button id="tutNext" hidden>Next</button><button id="tutSkip">Skip tutorial</button></div>
     </div>
     <div id="stick" hidden aria-label="Walk"><div id="stickKnob"></div></div>
+    <div id="overlay" hidden aria-hidden="true"></div>
     <canvas id="timeline" aria-label="Router timeline: the last minute of villager thoughts"></canvas>
   </section>
 
   <aside id="panel">
     <nav id="tabs" role="tablist">
-      <button role="tab" aria-controls="tab-models" data-tab="models" class="on">Models</button>
-      <button role="tab" aria-controls="tab-router" data-tab="router">Router</button>
-      <button role="tab" aria-controls="tab-chronicle" data-tab="chronicle">Chronicle</button>
-      <button role="tab" aria-controls="tab-talklog" data-tab="talklog">Talk</button>
-      <button role="tab" aria-controls="tab-inspect" data-tab="inspect">Villager</button>
-      <button role="tab" aria-controls="tab-village" data-tab="village">Village</button>
-      <button role="tab" aria-controls="tab-journal" data-tab="journal">Journal</button>
-      <button role="tab" aria-controls="tab-settings" data-tab="settings">Settings</button>
+      <button role="tab" aria-controls="tab-models" data-tab="models" class="on" data-i18n="tab.models">Models</button>
+      <button role="tab" aria-controls="tab-router" data-tab="router" data-i18n="tab.router">Router</button>
+      <button role="tab" aria-controls="tab-chronicle" data-tab="chronicle" data-i18n="tab.chronicle">Chronicle</button>
+      <button role="tab" aria-controls="tab-talklog" data-tab="talklog" data-i18n="tab.talklog">Talk</button>
+      <button role="tab" aria-controls="tab-inspect" data-tab="inspect" data-i18n="tab.inspect">Villager</button>
+      <button role="tab" aria-controls="tab-village" data-tab="village" data-i18n="tab.village">Village</button>
+      <button role="tab" aria-controls="tab-journal" data-tab="journal" data-i18n="tab.journal">Journal</button>
+      <button role="tab" aria-controls="tab-settings" data-tab="settings" data-i18n="tab.settings">Settings</button>
     </nav>
     <div class="tab on" role="tabpanel" id="tab-models"></div>
     <div class="tab" role="tabpanel" id="tab-router"></div>
@@ -80,23 +81,25 @@
 <div id="startScreen" class="overlay">
   <div class="card wide">
     <h1>Hamlet</h1>
-    <p class="lede">Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.</p>
-    <h2>Pick your errand</h2>
+    <p class="lede" data-i18n="start.lead">Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.</p>
+    <h2 data-i18n="start.errand">Pick your errand</h2>
     <div id="errandCards" class="errands"></div>
     <div class="start-row">
-      <label>Models <select id="startProvider"></select></label>
-      <label>Effort <select id="startEffort"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="max">Max</option></select></label>
-      <label>Seed <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
+      <label><span data-i18n="start.models">Models</span> <select id="startProvider"></select></label>
+      <label><span data-i18n="start.effort">Effort</span> <select id="startEffort"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option><option value="max">Max</option></select></label>
+      <label><span data-i18n="start.seed">Seed</span> <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
+      <label class="check"><input id="startCoop" type="checkbox"> <span data-i18n="start.coop">Two players on one keyboard</span></label>
     </div>
     <p class="muted small" id="modeNote"></p>
-    <div class="row start-actions"><button id="startBtn" class="primary">Enter the village</button><button id="continueBtn" hidden>Continue</button><button id="howBtn">How to play</button><button id="startSettingsBtn">Settings</button></div>
+    <div class="row start-actions"><button id="startBtn" class="primary" data-i18n="start.enter">Enter the village</button><button id="dailyBtn"><span data-i18n="start.daily">Today’s village</span> <span id="dailyDate" class="muted small"></span></button><button id="continueBtn" hidden>Continue</button><button id="howBtn" data-i18n="start.how">How to play</button><button id="startSettingsBtn" data-i18n="start.settings">Settings</button></div>
     <details class="start-more">
       <summary>Make it your own</summary>
       <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>
       <div class="row"><input id="codeInput" placeholder="Village code, like HAM-XY-WN" autocomplete="off"><button id="codeBtn">Use code</button></div>
       <div class="row"><input id="saveCodeInput" placeholder="Save code, like oak-river-lamp-wren-42" autocomplete="off"><button id="saveCodeBtn">Load save</button></div>
     </details>
-    <p class="muted small">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
+    <p class="muted small" data-i18n="start.hint">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
+    <p class="muted small" id="coopNote" hidden>Second player: I J K L to walk, O to talk to whoever is nearest. You share one purse and one reputation: the village sees you as one party.</p>
   </div>
 </div>
 
@@ -107,13 +110,14 @@
     <p id="endEnding" class="small"></p>
     <div id="endStats"></div>
     <p id="endCode" class="small"></p>
+    <div id="dailyBox" hidden></div>
     <div id="endReport"></div>
     <div id="recap">
       <img id="recapImg" alt="Recap card for this game">
       <canvas id="recapCanvas" hidden></canvas>
       <div class="row"><button id="recapDownload">Download card</button><button id="recapShare">Share</button><button id="recapCopy">Copy summary</button></div>
     </div>
-    <button id="againBtn" class="primary">Play again</button>
+    <button id="againBtn" class="primary" data-i18n="end.again">Play again</button>
   </div>
 </div>
 

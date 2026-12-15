@@ -113,7 +113,11 @@ The browser sends nothing to a static host or when it's offline.
 
 - **Tutorial.** Your first game opens a six-step guide: walk, talk, ask for news, read the Models tab, try a what-if on the timeline, then your errand. Each step waits for you to do it, and Skip ends it. "How to play" on the start screen and in Settings runs it again.
 - **Settings kept between visits.** Game speed (½× to 4×), text size, music, sound, voices, look, colours, motion, markers and screen reader lines live in the browser and come back next time, and Settings is on the start screen too. Model and spend settings stay with each game. Reset puts them back. The system's reduced-motion wish is the starting point.
-- **Accessibility.** The whole game plays from the keyboard: 1 to 9 pick what to say, 1 to 8 open tabs, [ and ] step through villagers nearest first, G walks there, L reads where you are and who's near, R repeats the last line said near you, H lists the keys. Screen readers hear the lines near you (or only who you're talking to, or none), the map has a text description that updates, and there's a skip link and visible focus. A colour-blind safe palette (Okabe-Ito) and a high-contrast one; lanes also differ by shape.
+- **Accessibility.** The whole game plays from the keyboard: 1 to 9 pick what to say, 1 to 8 open tabs, [ and ] step through villagers nearest first, G walks there, L (or V) reads where you are and who's near, R repeats the last line said near you, H lists the keys. Screen readers hear the lines near you (or only who you're talking to, or none), the map has a text description that updates, and there's a skip link and visible focus. A colour-blind safe palette (Okabe-Ito) and a high-contrast one; lanes also differ by shape.
+- **Daily village.** "Today's village" on the start screen gives everyone the same seed and errand for the day (UTC), with cast edits off. The end screen scores the game (a win is worth 1000, then standing, reputation and favours, less lies caught) and you can post it under a name you pick. With the Hamlet server running, scores go on that server's board for today (one entry per visitor per day, their best; names pass the same guard as typed lines). Without one, the board stays in the browser. The score is worked out in the browser, so the board is for fun among friends, not proof.
+- **Spectator mode.** Open the page with `?watch=1` and the village plays by itself: the camera follows whoever is talking, prefers strong-lane thoughts, holds a few seconds on each, and goes to the plaza for the meeting. An overlay shows the day, the model numbers (calls, fast-lane share, average times, peak tokens per second, spend) and the last few lines with their model. `&seed=` and `&errand=` pick the game, `&chroma=1` puts the overlay on green for a stream. Spectator games always run in demo mode with voices off, so a stream left running spends nothing, and a new game starts 12 seconds after each ending.
+- **Two players on one keyboard.** Tick "Two players" on the start screen and a friend joins in blue: they walk with I J K L and talk with O, from the same talk box. You share one purse and one reputation, and the villagers see you as one party. A rival mode, where each player has their own standing, would need separate opinions in the simulation and isn't built. The phone stick drives the first player only.
+- **Spanish.** Settings > Language switches the screens, buttons, talk box, tutorial and end screen to Spanish. In live games the villagers are asked to answer in Spanish (the game keeps the JSON keys, names and vote options as they are, so routing and votes still work), and voices pick a Spanish browser voice. Demo-mode lines, villager trades and errand titles stay in English. The out-of-character guard knows Spanish too.
 
 All of these are made in code: no image, audio or voice files, and no paid generation. AI-made art or voices (for example a hosted image or voice model) would cost credits, so they wait for the owner's yes.
 
@@ -122,14 +126,17 @@ All of these are made in code: no image, audio or voice files, and no paid gener
 ```
 web/            the game (static, ES modules, no build step)
   core/         simulation, router, villagers, errands, providers, metrics,
-                village life (weather, favours, lies, endings, codes, editors)
+                village life (weather, favours, lies, endings, codes, editors),
+                daily village, translations (i18n)
   main.js       drawing, input and panels
   ui/           router timeline, what-if replay, recap card, phone stick, install,
                 relationship web, journal, villager and errand editors,
                 pixel sprites, portraits, voices, mic and music,
-                tutorial and accessibility (keys, scene text, palettes)
+                tutorial and accessibility (keys, scene text, palettes),
+                spectator camera and overlay
   sw.js         offline cache for demo mode
-server/         game server, /api/think proxy, admin page, logs, play stats, save codes
+server/         game server, /api/think proxy, admin page, logs, play stats, save codes,
+                daily leaderboard
 tools/          headless runner, session report, icon maker, load test, deploy, sw list
 test/           node:test suites
 config/         optional overrides (copy hamlet.config.example.json)

@@ -79,6 +79,10 @@ export class Sim {
     if (this.castEdits) village.applyCastEdits(this.villagers, this.castEdits);
     this.byId = Object.fromEntries(this.villagers.map((v) => [v.id, v]));
     this.player = { id: 'player', name: 'the stranger', first: 'Stranger', role: 'traveller', x: 18, y: 16, path: [], input: { x: 0, y: 0 }, coins: 20, inventory: {}, rumors: new Set(), isPlayer: true, stats: { lastLane: null, lastModel: '' } };
+    // Add-on 49: a second stranger on the same keyboard. The village sees the two of
+    // you as one party: one purse, one reputation, one errand. The friend has their
+    // own body, so you can work two corners of the village at once.
+    this.companion = opts.coop ? { id: 'companion', name: 'the stranger’s friend', first: 'Friend', role: 'traveller', x: 19, y: 16, path: [], input: { x: 0, y: 0 }, isPlayer: true, isCompanion: true, stats: { lastLane: null, lastModel: '' } } : null;
 
     for (const a of this.villagers) {
       for (const b of this.villagers) if (a !== b) a.opinions[b.id] = Math.round(this.rng.range(-5, 15));
@@ -240,6 +244,7 @@ export class Sim {
     if (this.minuteOfDay() >= DAY_END) this.nightfall();
     this.runBeats();
     this.movePlayer(sdt);
+    if (this.companion) this.moveBody(this.companion, sdt);
     for (const v of this.villagers) this.moveVillager(v, sdt);
     this.flushPending();
     this.runMeeting();
@@ -392,8 +397,8 @@ export class Sim {
   }
 
   // ---------- movement ----------
-  movePlayer(sdt) {
-    const p = this.player;
+  movePlayer(sdt) { this.moveBody(this.player, sdt); }
+  moveBody(p, sdt) {
     const { x: ix, y: iy } = p.input;
     if (ix || iy) {
       p.path = [];
@@ -406,10 +411,10 @@ export class Sim {
     }
     this.followPath(p, PLAYER_SPEED * sdt);
   }
-  walkPlayerTo(x, y) {
+  walkPlayerTo(x, y, body = this.player) {
     if (!this.world.walkable(x, y)) return false;
-    const path = findPath(this.world, this.player, { x, y });
-    if (path) this.player.path = path;
+    const path = findPath(this.world, body, { x, y });
+    if (path) body.path = path;
     return !!path;
   }
   followPath(e, dist) {
@@ -584,9 +589,9 @@ export class Sim {
   }
 
   // ---------- the player ----------
-  nearestVillager(maxDist = 2.5) {
+  nearestVillager(maxDist = 2.5, body = this.player) {
     let best = null, bd = maxDist;
-    for (const v of this.villagers) { const d = this.distTo(v, this.player); if (d <= bd) { bd = d; best = v; } }
+    for (const v of this.villagers) { const d = this.distTo(v, body); if (d <= bd) { bd = d; best = v; } }
     return best;
   }
 
@@ -613,7 +618,8 @@ export class Sim {
   playerAction(act, payload = {}) {
     const v = this.byId[payload.villagerId];
     if (!v || this.gameOver || this.meeting.phase === 'voting') return { ok: false, why: 'not now' };
-    if (this.distTo(v, this.player) > 3) return { ok: false, why: `${v.first} is too far away` };
+    const actor = payload.by === 'companion' && this.companion ? this.companion : this.player;
+    if (this.distTo(v, actor) > 3) return { ok: false, why: `${v.first} is too far away` };
     if (payload.text != null) {
       // Add-on 31: the player's words are tidied before any villager hears them.
       const g = guardPlayerText(payload.text, 120);
@@ -669,7 +675,7 @@ export class Sim {
     v.pauseUntil = this.clock + 4;
     v.path = [];
     v.goalKey = null;
-    this.say(this.player, playerLine(act, plan, v, this), v);
+    this.say(actor, playerLine(act, plan, v, this), v);
     if (v.busy) v.queued = { plan, extra };
     else this.think(v, plan, extra);
     return { ok: true };
@@ -756,6 +762,7 @@ export class Sim {
     sim.pending = []; sim.inFlight = 0; sim.bubbles = []; sim.ripples = []; sim.playerOffer = null;
     for (const v of sim.villagers) { v.busy = false; v.thinking = null; v.queued = null; if (v.nextThink < sim.clock) v.nextThink = sim.clock + 0.5; }
     sim.player.input = { x: 0, y: 0 };
+    if (sim.companion) sim.companion.input = { x: 0, y: 0 };
     sim.chronicle(`Game loaded: ${save.label}.`, 'beat');
     return sim;
   }

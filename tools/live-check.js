@@ -35,8 +35,8 @@ try {
     body: JSON.stringify({
       sessionId: `livecheck-${t0}`, lane: 'fast', model: c.body.models?.auto || 'auto',
       messages: [
-        { role: 'system', content: 'You are Mabel, the baker in the village of Hamlet. Reply in JSON: {"say": "..."} with one short sentence.' },
-        { role: 'user', content: 'Good morning, Mabel. What is fresh today?' },
+        { role: 'system', content: 'You are Mabel, the miller in the village of Hamlet. Reply in JSON: {"say": "..."} with one short sentence.' },
+        { role: 'user', content: 'Good morning, Mabel. How is the mill today?' },
       ],
     }),
   });

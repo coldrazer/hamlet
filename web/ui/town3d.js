@@ -2,7 +2,7 @@
 // A second way to draw the same village: it reads the simulation and never changes it.
 // Everything is built from code (boxes, prisms, cones), so there are no model or texture files.
 // three.js is passed in, so this file loads nothing until the player picks the 3D look.
-import { W, H, T, BUILDINGS, PROPS, idx, riverX } from '../core/world.js';
+import { W, H, T, BUILDINGS, PROPS, idx, riverX, decorFor } from '../core/world.js';
 import { personLook } from './sprites.js';
 import { hashStr, makeRng } from '../core/rng.js';
 
@@ -289,11 +289,81 @@ export function buildTown(THREE, world, seed = 1, opts = {}) {
     group.add(sails);
   }
 
-  // Street lamps around the plaza (they glow at night).
-  for (const [lx, lz] of [[14, 11], [23, 11], [14, 19], [23, 19], [18.5, 15.5]]) {
-    if (lx === 18.5) continue;
-    solid.add(box, M(THREE, lx + 0.15, 0.7, lz + 0.15, 0, 0.07, 1.4, 0.07), 0x2f2a26);
-    glow.add(box, M(THREE, lx + 0.15, 1.45, lz + 0.15, 0, 0.18, 0.2, 0.18), 0xffc864);
+  // Town decor (PR 10): the same pieces the pixel map draws, as small low-poly shapes.
+  // Lamps glow at night; signposts carry an arm per district they point to.
+  const cone = new THREE.ConeGeometry(1, 1, 6);
+  const ico = new THREE.IcosahedronGeometry(1, 0);
+  const ARM_DIR = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+  const decor = opts.decor || decorFor(world);
+  for (const d of decor) {
+    const x = d.x + 0.5, z = d.y + 0.5, r = (hashStr(`${d.kind}${d.x},${d.y}`) % 628) / 100;
+    switch (d.kind) {
+      case 'lamp':
+        solid.add(box, M(THREE, x, 0.7, z, 0, 0.07, 1.4, 0.07), 0x2f2a26);
+        solid.add(box, M(THREE, x, 1.58, z, 0, 0.24, 0.05, 0.24), 0x2f2a26);
+        glow.add(box, M(THREE, x, 1.45, z, 0, 0.18, 0.2, 0.18), 0xffc864);
+        break;
+      case 'sign': {
+        solid.add(box, M(THREE, x, 0.6, z, 0, 0.08, 1.2, 0.08), 0x5a3e28);
+        (d.arms || []).forEach(([, dir], i) => {
+          const [ax, az] = ARM_DIR[dir] || [1, 0];
+          solid.add(box, M(THREE, x + ax * 0.28, 1.05 - i * 0.17, z + az * 0.28, az ? Math.PI / 2 : 0, 0.5, 0.12, 0.04), 0xd9c08a);
+        });
+        break;
+      }
+      case 'grave': solid.add(box, M(THREE, x, 0.22, z, r * 0.05, 0.36, 0.44, 0.1), 0x9a958c); break;
+      case 'yew': solid.add(cone, M(THREE, x, 0.7, z, 0, 0.32, 1.4, 0.32), 0x2a4a2a); break;
+      case 'herbbed': case 'flowerbed':
+        solid.add(box, M(THREE, x, 0.06, z, 0, 0.8, 0.12, 0.6), 0x5a4030);
+        for (let i = 0; i < 3; i++) solid.add(ico, M(THREE, x - 0.25 + i * 0.25, 0.18, z, r + i, 0.1, 0.1, 0.1), d.kind === 'herbbed' ? 0x6ea84a : [0xd85a6a, 0xe8c84a, 0x9a6ad6][i]);
+        break;
+      case 'dyerack':
+        for (const s2 of [-0.35, 0.35]) solid.add(box, M(THREE, x + s2, 0.45, z, 0, 0.06, 0.9, 0.06), 0x5a3e28);
+        solid.add(box, M(THREE, x, 0.88, z, 0, 0.8, 0.05, 0.05), 0x5a3e28);
+        [0xb84a4a, 0x4a6ab8, 0xd8b040].forEach((col, i) => solid.add(box, M(THREE, x - 0.22 + i * 0.22, 0.6, z, 0, 0.16, 0.5, 0.02), col));
+        break;
+      case 'woodpile': for (let i = 0; i < 3; i++) solid.add(cyl, M(THREE, x, 0.09 + i * 0.14, z, 0, 0.08, 0.7 - i * 0.1, 0.08, 0, Math.PI / 2), 0x7a5232); break;
+      case 'anvil': solid.add(box, M(THREE, x, 0.15, z, 0, 0.2, 0.3, 0.2), 0x5a4a3a); solid.add(box, M(THREE, x, 0.34, z, 0, 0.44, 0.1, 0.18), 0x3a3a40); break;
+      case 'barrel': solid.add(cyl, M(THREE, x, 0.24, z, 0, 0.2, 0.48, 0.2), 0x7a5232); solid.add(cyl, M(THREE, x, 0.36, z, 0, 0.21, 0.04, 0.21), 0x3a3a3a); break;
+      case 'crate': solid.add(box, M(THREE, x, 0.2, z, r * 0.2, 0.4, 0.4, 0.4), 0x9a7448); break;
+      case 'bench': solid.add(box, M(THREE, x, 0.26, z, 0, 0.8, 0.06, 0.26), 0x7a5232); for (const s2 of [-0.32, 0.32]) solid.add(box, M(THREE, x + s2, 0.12, z, 0, 0.06, 0.24, 0.22), 0x4a3424); break;
+      case 'board':
+        for (const s2 of [-0.35, 0.35]) solid.add(box, M(THREE, x + s2, 0.55, z, 0, 0.07, 1.1, 0.07), 0x5a3e28);
+        solid.add(box, M(THREE, x, 0.85, z, 0, 0.8, 0.5, 0.05), 0x8a6440);
+        solid.add(box, M(THREE, x - 0.15, 0.88, z + 0.03, 0, 0.22, 0.26, 0.01), 0xefe6d2);
+        solid.add(box, M(THREE, x + 0.18, 0.82, z + 0.03, 0, 0.2, 0.2, 0.01), 0xefe6d2);
+        break;
+      case 'cart':
+        solid.add(box, M(THREE, x, 0.38, z, 0, 0.9, 0.24, 0.55), 0x8a6440);
+        for (const s2 of [-0.3, 0.3]) solid.add(cyl, M(THREE, x, 0.24, z + s2, 0, 0.24, 0.05, 0.24, Math.PI / 2), 0x4a3424);
+        break;
+      case 'timber': for (let i = 0; i < 3; i++) solid.add(box, M(THREE, x, 0.07 + i * 0.12, z - 0.1 + (i % 2) * 0.2, 0, 0.9, 0.11, 0.14), 0xa07a4a); break;
+      case 'sawhorse': solid.add(box, M(THREE, x, 0.4, z, 0, 0.8, 0.08, 0.1), 0x8a6440); for (const s2 of [-0.3, 0.3]) solid.add(box, M(THREE, x + s2, 0.2, z, 0, 0.06, 0.42, 0.3), 0x5a3e28); break;
+      case 'washing':
+        for (const s2 of [-0.42, 0.42]) solid.add(box, M(THREE, x + s2, 0.5, z, 0, 0.05, 1.0, 0.05), 0x5a3e28);
+        [0xefe6d2, 0x8ab0d6, 0xd6a08a].forEach((col, i) => solid.add(box, M(THREE, x - 0.25 + i * 0.25, 0.78, z, 0, 0.18, 0.26, 0.02), col));
+        break;
+      case 'boat': solid.add(box, M(THREE, x, -0.08, z, 0.3, 0.42, 0.14, 0.95), 0x6b4a30); solid.add(box, M(THREE, x, -0.01, z, 0.3, 0.32, 0.03, 0.2), 0x8a6440); break;
+      case 'haystack': solid.add(cone, M(THREE, x, 0.36, z, r, 0.42, 0.72, 0.42), 0xd8b85a); break;
+      case 'scarecrow':
+        solid.add(box, M(THREE, x, 0.55, z, 0, 0.06, 1.1, 0.06), 0x5a3e28);
+        solid.add(box, M(THREE, x, 0.85, z, 0, 0.6, 0.06, 0.06), 0x5a3e28);
+        solid.add(box, M(THREE, x, 0.78, z, 0, 0.26, 0.3, 0.12), 0x8a5a3a);
+        solid.add(ico, M(THREE, x, 1.12, z, 0, 0.12, 0.12, 0.12), 0xd8b85a);
+        solid.add(cone, M(THREE, x, 1.26, z, 0, 0.18, 0.14, 0.18), 0x5a4030);
+        break;
+      case 'fence':
+        solid.add(box, M(THREE, x, 0.3, z, 0, 1.0, 0.05, 0.05), 0x7a5a3a);
+        solid.add(box, M(THREE, x, 0.16, z, 0, 1.0, 0.05, 0.05), 0x7a5a3a);
+        solid.add(box, M(THREE, x - 0.45, 0.22, z, 0, 0.07, 0.44, 0.07), 0x5a3e28);
+        break;
+      case 'sheep':
+        solid.add(ico, M(THREE, x, 0.3, z, r, 0.26, 0.2, 0.2), 0xf0ece0);
+        solid.add(box, M(THREE, x + 0.24, 0.34, z, 0, 0.12, 0.12, 0.12), 0x2f2a26);
+        break;
+      case 'reeds': for (let i = 0; i < 3; i++) solid.add(cone, M(THREE, x - 0.2 + i * 0.2, 0.2, z + (i % 2) * 0.15, 0, 0.04, 0.5, 0.04), 0x6a8a3a); break;
+      default: break;
+    }
   }
 
   const solidMesh = new THREE.Mesh(solid.build(), lit);

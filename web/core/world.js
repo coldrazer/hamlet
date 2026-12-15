@@ -159,3 +159,107 @@ export function nearbyFree(world, x, y, rng, radius = 2) {
   }
   return { x, y };
 }
+
+// ---------- Better map (PR 10): districts, decoration and named places ----------
+// Everything below is drawn on top of the tiles. None of it changes a tile, a path or a
+// schedule, so villagers walk the same routes and the demo replays the same.
+
+// Seven districts. rects are [x0, y0, x1, y1] in tiles, inclusive; the first that holds a
+// tile wins, so the square is listed before the lanes around it. label is where the name sits.
+export const DISTRICTS = [
+  { id: 'market', name: 'Market Square', rects: [[14, 11, 23, 19]], label: [18.5, 17.6], tint: '#c9a86a' },
+  { id: 'chapel', name: 'Chapel Hill', rects: [[19, 0, 27, 9]], label: [23, 0.9], tint: '#c9c3b0' },
+  { id: 'craft', name: 'Craft Row', rects: [[0, 0, 18, 14]], label: [9.5, 0.9], tint: '#b5653a' },
+  { id: 'tavern', name: 'Tavern Row', rects: [[24, 9, 31, 20], [28, 0, 33, 8]], label: [28, 8.9], tint: '#9b3d2e' },
+  { id: 'cottage', name: 'Cottage Lane', rects: [[0, 15, 28, 29]], label: [16, 27.4], tint: '#7d9a5a' },
+  { id: 'riverside', name: 'Riverside', rects: [[29, 9, 38, 29], [34, 0, 38, 8]], label: [33.2, 19.4], tint: '#4f86a8' },
+  { id: 'millfields', name: 'Millfields', rects: [[39, 0, 47, 29]], label: [43.5, 0.9], tint: '#c4a35a' },
+];
+
+export function districtAt(x, y) {
+  const tx = Math.round(x), ty = Math.round(y);
+  for (const d of DISTRICTS) for (const [x0, y0, x1, y1] of d.rects) if (tx >= x0 && tx <= x1 && ty >= y0 && ty <= y1) return d;
+  return null;
+}
+
+// Signposts at the main junctions. Each arm names the district it points to.
+export const SIGNPOSTS = [
+  { id: 'signWest', x: 13, y: 14, arms: [['craft', 'left'], ['cottage', 'down'], ['market', 'right']] },
+  { id: 'signEast', x: 24, y: 14, arms: [['tavern', 'right'], ['riverside', 'right'], ['market', 'left']] },
+  { id: 'signBridge', x: 33, y: 16, arms: [['millfields', 'right'], ['market', 'left']] },
+  { id: 'signMill', x: 42, y: 14, arms: [['millfields', 'up'], ['riverside', 'left']] },
+];
+
+// The furniture of each district, in tiles. on: the tile kinds a piece may stand on.
+// A piece whose tile is anything else (a road, a door step, a wall) is dropped, so the
+// list can stay simple and never blocks a door or a lane.
+const GRASSY = [T.GRASS];
+const DECOR_PLAN = [
+  // Chapel Hill: a churchyard either side of the chapel.
+  ...[[19, 4], [19, 6], [19, 7], [26, 4], [26, 5], [26, 7]].map(([x, y]) => ({ kind: 'grave', x, y })),
+  { kind: 'yew', x: 19, y: 3 }, { kind: 'yew', x: 26, y: 3 },
+  // Craft Row.
+  { kind: 'herbbed', x: 6, y: 3 }, { kind: 'herbbed', x: 6, y: 4 }, { kind: 'herbbed', x: 1, y: 6 },
+  { kind: 'dyerack', x: 7, y: 5 },
+  { kind: 'woodpile', x: 2, y: 10 }, { kind: 'woodpile', x: 2, y: 11 },
+  { kind: 'anvil', x: 13, y: 11 }, { kind: 'barrel', x: 13, y: 12 }, { kind: 'barrel', x: 8, y: 11 },
+  { kind: 'crate', x: 17, y: 4 },
+  // Market Square: lamps at the corners, benches, the notice board.
+  { kind: 'lamp', x: 14, y: 11, on: [T.PLAZA] }, { kind: 'lamp', x: 23, y: 11, on: [T.PLAZA] },
+  { kind: 'lamp', x: 14, y: 19, on: [T.PLAZA] }, { kind: 'lamp', x: 23, y: 19, on: [T.PLAZA] },
+  { kind: 'bench', x: 15, y: 18, on: [T.PLAZA] }, { kind: 'bench', x: 22, y: 12, on: [T.PLAZA] },
+  { kind: 'board', x: 17, y: 11, on: [T.PLAZA] },
+  { kind: 'flowerbed', x: 20, y: 16, on: [T.PLAZA] }, { kind: 'flowerbed', x: 16, y: 16, on: [T.PLAZA] },
+  // Lamps along the main road, on the verge.
+  ...[[4, 14], [10, 16], [28, 16], [32, 14], [44, 16]].map(([x, y]) => ({ kind: 'lamp', x, y })),
+  // Tavern Row.
+  { kind: 'barrel', x: 31, y: 12 }, { kind: 'barrel', x: 31, y: 13 }, { kind: 'cart', x: 24, y: 12 },
+  { kind: 'timber', x: 30, y: 18 }, { kind: 'timber', x: 30, y: 19 }, { kind: 'sawhorse', x: 24, y: 18 },
+  // Cottage Lane: flower beds and washing lines (cottage pieces are added below).
+  { kind: 'washing', x: 3, y: 20 }, { kind: 'washing', x: 8, y: 20 },
+  // Riverside.
+  { kind: 'boat', x: riverX(25), y: 25, on: [T.WATER] }, { kind: 'crate', x: 32, y: 23 }, { kind: 'crate', x: 33, y: 25 },
+  { kind: 'barrel', x: 32, y: 25 },
+  // Millfields.
+  { kind: 'haystack', x: 45, y: 18, on: [T.FIELD] }, { kind: 'haystack', x: 40, y: 25, on: [T.FIELD] },
+  { kind: 'scarecrow', x: 43, y: 21, on: [T.FIELD] },
+  ...[39, 40, 41, 43, 44, 45, 46].map((x) => ({ kind: 'fence', x, y: 16, dir: 'h' })),
+  { kind: 'sheep', x: 45, y: 14 }, { kind: 'sheep', x: 45, y: 13 }, { kind: 'sheep', x: 46, y: 13 }, { kind: 'sheep', x: 46, y: 14 },
+];
+
+// Every piece of decoration for this world, with its district. Pure and cheap: both looks
+// and the tests call it.
+export function decorFor(world) {
+  const tiles = world.tiles;
+  const tileAt = (x, y) => (inBounds(x, y) ? tiles[idx(x, y)] : -1);
+  const doors = new Set(BUILDINGS.map((b) => idx(b.door[0], b.door[1])));
+  const out = [];
+  const taken = new Set();
+  const put = (d) => {
+    const x = Math.round(d.x), y = Math.round(d.y);
+    if (!inBounds(x, y) || doors.has(idx(x, y)) || taken.has(idx(x, y))) return;
+    if (!(d.on || GRASSY).includes(tileAt(x, y))) return;
+    taken.add(idx(x, y));
+    out.push({ ...d, district: districtAt(x, y)?.id || null });
+  };
+  for (const d of DECOR_PLAN) put(d);
+  for (const s of SIGNPOSTS) put({ kind: 'sign', x: s.x, y: s.y, id: s.id, arms: s.arms });
+  // Cottages: a flower bed either side of the door step.
+  for (const b of BUILDINGS) {
+    if (!b.id.startsWith('cott')) continue;
+    for (const dx of [-1, 1]) put({ kind: 'flowerbed', x: b.door[0] + dx, y: b.door[1] });
+  }
+  // Reeds along both banks, every other row, where the bank is grass.
+  for (let y = 0; y < H; y += 2) for (const dx of [-2, 2]) put({ kind: 'reeds', x: riverX(y) + dx, y });
+  return out;
+}
+
+// Places worth naming on the map screen: every building and the open-air landmarks.
+export function mapPlaces(world) {
+  const out = BUILDINGS.map((b) => ({ key: b.id, name: b.name, kind: b.id.startsWith('cott') ? 'home' : 'building', x: b.door[0], y: b.door[1], rect: [b.x, b.y, b.w, b.h], district: districtAt(b.x + b.w / 2, b.y + b.h / 2)?.id || null }));
+  for (const key of ['well', 'stalls', 'dock', 'fields', 'bridge']) {
+    const p = world.places[key];
+    if (p) out.push({ key, name: p.name, kind: 'landmark', x: p.x, y: p.y, rect: null, district: districtAt(p.x, p.y)?.id || null });
+  }
+  return out;
+}

@@ -61,6 +61,7 @@ export function keyAction(code, { talkOpen = false, shift = false } = {}) {
     KeyG: { type: 'walkToSelected' },
     KeyL: { type: 'describe' }, KeyV: { type: 'describe' },
     KeyZ: { type: 'zoom' },
+    KeyM: { type: 'map' },
     KeyR: { type: 'replay' },
     Slash: { type: 'help' },
     KeyH: { type: 'help' },
@@ -81,6 +82,7 @@ export const KEY_HELP = [
   ['P', 'pause'],
   ['- and =', 'slower or faster'],
   ['Z', 'zoom'],
+  ['M', 'town map: pick a place to walk there'],
   ['Esc', 'close'],
   ['H or ?', 'this list'],
 ];

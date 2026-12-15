@@ -60,6 +60,13 @@ const ES = {
   'ov.live': 'Nexus en vivo', 'ov.demo': 'Demo', 'ov.watching': 'Mirando a {name}, {why}', 'ov.watchingPlace': 'Mirando {why}',
   'ov.why.meeting': 'la asamblea', 'ov.why.strong': 'un pensamiento del carril fuerte', 'ov.why.talking': 'hablando', 'ov.why.about': 'de paseo',
   'end.again': 'Jugar otra vez', 'end.win': '{errand}: lo lograste', 'end.lose': '{errand}: esta vez no',
+  'hud.map': 'Mapa',
+  'map.title': 'Mapa del pueblo', 'map.aria': 'Mapa de Hamlet. Toca un lugar, un marcador o un aldeano para ir allí.', 'map.close': 'Volver al pueblo', 'map.clear': 'Quitar la marca',
+  'map.hint': 'Toca un lugar, un marcador o un aldeano para ir allí. Las flechas eligen un lugar, Enter camina, M o Esc cierra.', 'map.hintWatch': 'Estás mirando, así que el mapa solo muestra dónde está cada cosa.',
+  'map.places': 'Todos los lugares', 'map.opened': 'Mapa del pueblo abierto.', 'map.walking': 'Caminando a {place}.', 'map.marked': 'Marcado {place}; desde aquí no hay paso.',
+  'map.arrived': 'Estás en {place}.', 'map.away': '{place} · {n} pasos',
+  'map.pin.you': 'Tú', 'map.pin.friend': 'Tu amigo', 'map.pin.track': 'Marca', 'map.pin.errand': 'Encargo', 'map.pin.favour': 'Favor', 'map.pin.meeting': 'Reunión',
+  'district.market': 'Plaza del Mercado', 'district.chapel': 'Colina de la Capilla', 'district.craft': 'Calle de los Oficios', 'district.tavern': 'Calle de la Taberna', 'district.cottage': 'Calle de las Casitas', 'district.riverside': 'La Ribera', 'district.millfields': 'Campos del Molino',
 };
 
 const EN = {
@@ -102,6 +109,13 @@ const EN = {
   'ov.live': 'Live Nexus', 'ov.demo': 'Demo', 'ov.watching': 'Watching {name}, {why}', 'ov.watchingPlace': 'Watching {why}',
   'ov.why.meeting': 'the meeting', 'ov.why.strong': 'a strong-lane thought', 'ov.why.talking': 'talking', 'ov.why.about': 'out and about',
   'end.again': 'Play again', 'end.win': '{errand}: you did it', 'end.lose': '{errand}: not this time',
+  'hud.map': 'Map',
+  'map.title': 'Town map', 'map.aria': 'Map of Hamlet. Tap a place, a pin or a villager to walk there.', 'map.close': 'Back to the village', 'map.clear': 'Clear the marker',
+  'map.hint': 'Tap a place, a pin or a villager to walk there. Arrow keys pick a place, Enter walks, M or Esc closes.', 'map.hintWatch': 'You are watching, so the map only shows where things are.',
+  'map.places': 'All places', 'map.opened': 'Town map open.', 'map.walking': 'Walking to {place}.', 'map.marked': 'Marked {place}; the way there is blocked from here.',
+  'map.arrived': 'You’re at {place}.', 'map.away': '{place} · {n} steps',
+  'map.pin.you': 'You', 'map.pin.friend': 'Your friend', 'map.pin.track': 'Marker', 'map.pin.errand': 'Errand', 'map.pin.favour': 'Favour', 'map.pin.meeting': 'Meeting',
+  'district.market': 'Market Square', 'district.chapel': 'Chapel Hill', 'district.craft': 'Craft Row', 'district.tavern': 'Tavern Row', 'district.cottage': 'Cottage Lane', 'district.riverside': 'Riverside', 'district.millfields': 'Millfields',
 };
 
 export const STRINGS = { en: EN, es: ES };

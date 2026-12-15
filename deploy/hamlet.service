@@ -1,0 +1,36 @@
+# systemd unit for Hamlet on a plain Linux server (the hamlet-demo EC2 box).
+# Install: sudo cp deploy/hamlet.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now hamlet
+# The Fireworks key lives only in /etc/hamlet/hamlet.env on the server, never in the repo.
+[Unit]
+Description=Hamlet village game (port 8787)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hamlet
+Group=hamlet
+WorkingDirectory=/opt/hamlet
+Environment=NODE_ENV=production
+Environment=PORT=8787
+Environment=HOST=0.0.0.0
+Environment=PUBLIC_DEMO=1
+Environment=LOG_DIR=/var/lib/hamlet/logs
+Environment=DATA_DIR=/var/lib/hamlet
+# Players reach Node directly on 8787, so the visitor is the socket address.
+# Leave TRUST_PROXY off here; turning it on without a proxy in front would let
+# anyone dodge the per-visitor limits with a made-up X-Forwarded-For header.
+# Optional, and the only place secrets go: FIREWORKS_API_KEY=... and ADMIN_TOKEN=...
+EnvironmentFile=-/etc/hamlet/hamlet.env
+ExecStart=/usr/bin/node server/server.js
+Restart=always
+RestartSec=3
+StateDirectory=hamlet
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hamlet
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

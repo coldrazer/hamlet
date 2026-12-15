@@ -120,7 +120,7 @@ export function drawTownMap(g, sim, w, h, opts = {}) {
     const focus = opts.focusKey === p.key;
     if (p.rect) {
       const [bx, by, bw, bh] = p.rect;
-      if (p.kind !== 'home' || s >= 14 || focus) {
+      if (opts.labels !== false && (p.kind !== 'home' || s >= 14 || focus)) {
         g.fillStyle = 'rgba(255,250,236,0.92)';
         const tw = g.measureText(name).width + 6;
         g.fillRect(X(bx + bw / 2) - tw / 2, Y(by + bh / 2) - s * 0.45, tw, s * 0.9);
@@ -129,7 +129,7 @@ export function drawTownMap(g, sim, w, h, opts = {}) {
       regions.push({ kind: 'place', key: p.key, label: name, x: p.x, y: p.y, box: [X(bx), Y(by), bw * s, bh * s] });
     } else {
       g.fillStyle = '#2a1e12'; g.beginPath(); g.arc(X(p.x + 0.5), Y(p.y + 0.5), s * 0.22, 0, 7); g.fill();
-      if (s >= 11 || focus) { g.fillStyle = 'rgba(42,30,18,0.8)'; g.fillText(name, X(p.x + 0.5), Y(p.y + 0.5) - s * 0.7); }
+      if (opts.labels !== false && (s >= 11 || focus)) { g.fillStyle = 'rgba(42,30,18,0.8)'; g.fillText(name, X(p.x + 0.5), Y(p.y + 0.5) - s * 0.7); }
       regions.push({ kind: 'place', key: p.key, label: name, x: p.x, y: p.y, circle: [X(p.x + 0.5), Y(p.y + 0.5), Math.max(10, s * 0.8)] });
     }
     if (focus) {
@@ -173,4 +173,51 @@ export function hitMap(regions, px, py) {
   });
   hits.sort((a, b) => order[a.kind] - order[b.kind]);
   return hits[0] || null;
+}
+
+// ---------- PR 11: notice board, vote map ----------
+// What the notice board on the square says today. Keys for i18n, with their values.
+export function boardNotes(sim) {
+  const d = sim.day(), phase = sim.meeting?.phase || 'none';
+  const notes = [];
+  if (phase === 'done') {
+    const tally = sim.meeting.tally || {};
+    const top = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
+    notes.push(top ? { key: 'board.result', vars: { choice: top[0], n: top[1] } } : { key: 'board.done' });
+  } else if (phase === 'gathering' || phase === 'voting') notes.push({ key: 'board.now' });
+  else if (d >= 3) notes.push({ key: 'board.tonight' });
+  else notes.push({ key: 'board.meeting' });
+  if (phase !== 'done') notes.push({ key: 'board.market' });
+  if (sim.errand?.id === 'watch' && d >= 2 && phase !== 'done') notes.push({ key: 'board.theft' });
+  if (sim.weather === 'festival') notes.push({ key: 'board.festival' });
+  else if (sim.weather === 'rain') notes.push({ key: 'board.rain' });
+  return notes.slice(0, 3);
+}
+
+// One colour for each vote option, in option order; no vote is grey.
+export const VOTE_COLORS = ['#c94f4f', '#4f7fc9', '#5aa86a', '#d6a03a', '#8a5ad6', '#3aa8a8', '#c96fa8'];
+export const NO_VOTE = '#9a9088';
+
+// Each villager as a dot at their workplace, coloured by how they voted.
+// Shows how the trades of the village split. Dots at one building fan out across it.
+export function voteDots(sim, options = []) {
+  const votes = sim.meeting?.votes || {};
+  const byBuilding = {};
+  const out = [];
+  for (const v of sim.villagers) {
+    if (v.visitor) continue;
+    const key = BUILDINGS.find((b) => b.id === v.work) ? v.work : v.home;
+    const b = BUILDINGS.find((x) => x.id === key);
+    const n = (byBuilding[key] = (byBuilding[key] || 0) + 1) - 1;
+    let x, y;
+    if (b) {
+      const cols = Math.max(1, b.w - 1);
+      x = b.x + 0.5 + (n % cols) * ((b.w - 1) / cols) + (cols === 1 ? (b.w - 1) / 2 : 0);
+      y = b.y + 0.5 + Math.floor(n / cols) * 0.9;
+    } else { x = v.x; y = v.y; }
+    const choice = votes[v.id]?.choice ?? null;
+    const i = choice == null ? -1 : options.indexOf(choice);
+    out.push({ id: v.id, first: v.first, x, y, choice, color: choice == null ? NO_VOTE : VOTE_COLORS[(i < 0 ? options.length : i) % VOTE_COLORS.length] });
+  }
+  return out;
 }

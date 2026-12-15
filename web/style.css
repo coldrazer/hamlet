@@ -314,3 +314,17 @@ canvas.town-map { display: block; width: 100%; aspect-ratio: 48 / 30; max-height
   canvas.town-map { max-height: 62vh; }
   .map-place { min-height: 44px; }
 }
+
+/* ---------- PR 11: start pan, notice board, Village tab map link, vote map ---------- */
+#startScreen { isolation: isolate; }
+.start-map-wrap { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
+.start-map { position: absolute; left: 0; top: 0; opacity: 0.42; filter: saturate(0.9); animation: startPan 80s ease-in-out infinite alternate; }
+@keyframes startPan { from { transform: translate(0, 0); } to { transform: translate(calc(100vw - 100%), calc(100vh - 100%)); } }
+body.reduced .start-map { animation: none; }
+@media (prefers-reduced-motion: reduce) { .start-map { animation: none; } }
+.village-map-btn { width: 100%; margin: 0 0 10px; font-weight: 700; min-height: 40px; }
+.end-map { margin: 10px 0 4px; }
+.end-map h2 { font-size: 1em; margin: 0 0 6px; }
+#endMap { display: block; width: 100%; aspect-ratio: 48 / 30; border-radius: 8px; border: 1px solid var(--line); }
+.vote-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.vote-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; border: 1px solid rgba(0,0,0,.4); vertical-align: -1px; }

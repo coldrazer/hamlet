@@ -67,6 +67,12 @@ const ES = {
   'map.arrived': 'Estás en {place}.', 'map.away': '{place} · {n} pasos',
   'map.pin.you': 'Tú', 'map.pin.friend': 'Tu amigo', 'map.pin.track': 'Marca', 'map.pin.errand': 'Encargo', 'map.pin.favour': 'Favor', 'map.pin.meeting': 'Reunión',
   'district.market': 'Plaza del Mercado', 'district.chapel': 'Colina de la Capilla', 'district.craft': 'Calle de los Oficios', 'district.tavern': 'Calle de la Taberna', 'district.cottage': 'Calle de las Casitas', 'district.riverside': 'La Ribera', 'district.millfields': 'Campos del Molino',
+  'board.title': 'Tablón de anuncios', 'board.meeting': 'Reunión del pueblo en la plaza, día 3 a las 19:00', 'board.tonight': 'La reunión es esta noche a las 19:00. Cada voz cuenta.',
+  'board.now': 'La reunión es ahora. Ven a la plaza.', 'board.result': 'El pueblo eligió {choice} ({n} votos).', 'board.done': 'La reunión ha terminado.',
+  'board.market': 'Los puestos del mercado abren en la plaza desde el mediodía', 'board.theft': 'Han vaciado la caja de la colecta de la capilla. ¿Has visto algo? Dilo en la reunión.',
+  'board.rain': 'Lluvia hoy: el mercado sigue bajo los toldos', 'board.festival': 'Fiesta del mercado hoy: música y puestos todo el día',
+  'village.openMap': 'Abrir el mapa del pueblo',
+  'endmap.title': 'Cómo votó el pueblo', 'endmap.note': 'Cada aldeano aparece en su lugar de trabajo.', 'endmap.none': 'Sin voto', 'endmap.aria': 'Mapa de cómo votó el pueblo: {list}.',
 };
 
 const EN = {
@@ -116,6 +122,12 @@ const EN = {
   'map.arrived': 'You’re at {place}.', 'map.away': '{place} · {n} steps',
   'map.pin.you': 'You', 'map.pin.friend': 'Your friend', 'map.pin.track': 'Marker', 'map.pin.errand': 'Errand', 'map.pin.favour': 'Favour', 'map.pin.meeting': 'Meeting',
   'district.market': 'Market Square', 'district.chapel': 'Chapel Hill', 'district.craft': 'Craft Row', 'district.tavern': 'Tavern Row', 'district.cottage': 'Cottage Lane', 'district.riverside': 'Riverside', 'district.millfields': 'Millfields',
+  'board.title': 'Notice board', 'board.meeting': 'Village meeting on the square, Day 3 at 7 PM', 'board.tonight': 'The meeting is tonight at 7 PM. Every voice counts.',
+  'board.now': 'The meeting is on now. Come to the square.', 'board.result': 'The village chose {choice} ({n} votes).', 'board.done': 'The meeting is over.',
+  'board.market': 'Market stalls open on the square from noon', 'board.theft': 'The chapel collection box was emptied. Seen something? Say so at the meeting.',
+  'board.rain': 'Rain today: the market keeps under the awnings', 'board.festival': 'Market festival today: music and stalls all day',
+  'village.openMap': 'Open the town map',
+  'endmap.title': 'How the village voted', 'endmap.note': 'Each villager is shown at their workplace.', 'endmap.none': 'No vote', 'endmap.aria': 'Map of how the village voted: {list}.',
 };
 
 export const STRINGS = { en: EN, es: ES };

@@ -56,6 +56,14 @@ Enforced on the server: $2 per session, $3 per hour across all sessions, 240 cal
 - **Phone controls and offline install.** On touch screens a thumb stick appears; tapping the map still walks. The page installs as an app (manifest + service worker) and plays offline in demo mode. Icons are drawn in code by `tools/make-icons.mjs`.
 - **Recap card.** The end screen draws a 1200×630 card with the errand, the result, your key moves and the routing numbers, with Download, Share and Copy summary buttons.
 
+- **Speed meter.** Every reply shows output tokens per second (over the whole call, waiting included), per villager, per lane and per served model.
+- **Budget slider.** Drag the hourly budget in the Models tab and watch the router raise or lower the strong-lane bar as spend moves past it.
+- **Visible fallback.** If a model times out or returns a 5xx, the server asks the fallback model (`models.fallback`) once and says so. The switch shows as a toast, a red cross on the timeline and a tag in the Router tab. Demo mode simulates about 1 failure in 200 so you can see it (Settings, off switch).
+- **Everyone think now.** One button asks all idle villagers at once and reports how long the whole village took against the time one-at-a-time would take. Up to 20 calls run in parallel (Settings). Replies aren't streamed yet.
+- **Small-talk cache.** A villager may reuse one of their own small-talk lines once a day with no model call; the saving shows in the Models tab.
+- **Leaderboard and model badges.** Cheapest, fastest and priciest villagers per thought; every line in the Talk tab carries the model that said it.
+- **Nexus report.** The end screen lists every served model with calls, average time, tokens per second and cost, plus money and waiting saved by routing, with a JSON download.
+
 ## Layout
 
 ```

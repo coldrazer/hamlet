@@ -49,28 +49,41 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     if (env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = env.ANTHROPIC_API_KEY;
     if (env.OPENAI_API_KEY) headers['x-openai-api-key'] = env.OPENAI_API_KEY;
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), config.timeoutMs);
-    const started = now();
-    let res, data;
-    try {
-      res = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify(payload), signal: ac.signal });
-      data = await res.json().catch(() => ({}));
-    } catch (e) {
-      return { status: 502, body: { error: e.name === 'AbortError' ? 'Upstream timed out' : 'Upstream unreachable', code: 'upstream' } };
-    } finally {
-      clearTimeout(timer);
+    // One upstream call. On a timeout, network error or 5xx, ask the fallback model once.
+    async function call(m) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), config.timeoutMs);
+      const t0 = now();
+      try {
+        const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify({ ...payload, model: m }), signal: ac.signal });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return { ok: false, retry: r.status >= 500, why: `Upstream ${r.status}: ${String(d?.error?.message || d?.error || '').slice(0, 200)}`, ms: now() - t0 };
+        return { ok: true, res: r, data: d, ms: now() - t0 };
+      } catch (e) {
+        return { ok: false, retry: true, why: e.name === 'AbortError' ? 'Upstream timed out' : 'Upstream unreachable', ms: now() - t0 };
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    const started = now();
+    let out = await call(model);
+    let fallbackFrom = null, fallbackReason = null;
+    const fb = config.models?.fallback;
+    if (!out.ok && out.retry && fb && fb !== model) {
+      fallbackFrom = model; fallbackReason = out.why;
+      out = await call(fb);
+    }
+    if (!out.ok) return { status: 502, body: { error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why, code: 'upstream' } };
+    const { res, data } = out;
     const latencyMs = now() - started;
-    if (!res.ok) return { status: 502, body: { error: `Upstream ${res.status}: ${String(data?.error?.message || data?.error || '').slice(0, 200)}`, code: 'upstream' } };
     const text = data?.choices?.[0]?.message?.content ?? '';
-    const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || model;
+    const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || (fallbackFrom ? fb : model);
     const u = data?.usage || {};
     const usage = { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, cached_tokens: u.prompt_tokens_details?.cached_tokens || 0 };
     const cost = costOf(servedModel, usage);
     s.spend += cost;
     hourly.push({ t: now(), cost });
-    return { status: 200, body: { text, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id) } };
+    return { status: 200, body: { text, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
   }
 
   return { think, spendStatus };

@@ -1,4 +1,5 @@
 // Router timeline: the last minute of thoughts as dots. Height is the importance
+import { colors } from './access.js';
 // score, color is the lane, the dashed line is the current bar for the strong lane.
 const WINDOW = 60; // game seconds shown
 
@@ -29,10 +30,10 @@ export function drawTimeline(canvas, sim, opts = {}) {
     const x = xOf(e.t), y = yOf(e.score);
     const fast = e.lane === 'fast';
     g.globalAlpha = e.done ? 1 : 0.45;
-    g.fillStyle = fast ? '#3fd0ff' : '#ff5ad9';
+    g.fillStyle = fast ? colors.fast : colors.strong;
     if (fast) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
     else { g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillRect(-3.2, -3.2, 6.4, 6.4); g.restore(); }
-    if (e.fallbackFrom) { g.strokeStyle = '#ff7a6b'; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke(); }
+    if (e.fallbackFrom) { g.strokeStyle = colors.bad; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke(); }
     if (e.cached) { g.strokeStyle = '#a8977d'; g.lineWidth = 1; g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke(); }
     if (e.escalated || e.escalatedTo) { g.strokeStyle = '#f5c451'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke(); }
     if (opts.selectedId === e.id) { g.strokeStyle = '#f1e6d2'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 8, 0, Math.PI * 2); g.stroke(); }

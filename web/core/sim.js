@@ -174,7 +174,7 @@ export class Sim {
     this.talkLog.push(line);
     if (this.talkLog.length > 120) this.talkLog.shift();
     for (const o of this.nearby(v, 3)) this.addMemory(o, `${v.first} said: “${text}”`);
-    this.emit('say', { ...line, whoId: v.id, nearPlayer: this.distTo(v, this.player) < 5 });
+    this.emit('say', { ...line, whoId: v.id, toId: target?.id, nearPlayer: this.distTo(v, this.player) < 5 });
   }
   chronicle(text, kind = 'event') {
     const e = { at: this.stamp(), text, kind };

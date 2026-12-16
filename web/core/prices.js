@@ -5,6 +5,7 @@ export const PRICES = {
   'glm-5p3-flash': { input: 0.15, cached: 0.03, output: 0.5 },
   'gpt-oss-120b': { input: 0.15, cached: 0.015, output: 0.6 },
   'deepseek-v4p1-flash': { input: 0.3, cached: 0.006, output: 1.2 },
+  'deepseek-v4p1-flash-1214-ultrafast': { input: 0.375, cached: 0.0075, output: 1.5 },
   'minimax-m3': { input: 0.3, cached: 0.06, output: 1.2 },
   'glm-5p3': { input: 1.4, cached: 0.26, output: 4.4 },
   'kimi-k3p1-pro': { input: 2.0, cached: 0.2, output: 10.0 },

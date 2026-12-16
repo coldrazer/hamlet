@@ -184,7 +184,7 @@ export class Sim {
     const b = { who: v.id, text, at: this.clock, until: this.clock + 3 + text.length / 22, lane: v.stats.lastLane };
     this.bubbles.push(b);
     while (this.bubbles.length > 4) this.bubbles.shift();
-    const line = { at: this.stamp(), who: v.first, to: target ? target.first : '', text, lane: v.stats.lastLane, model: v.stats.lastModel };
+    const line = { at: this.stamp(), who: v.first, to: target ? target.first : '', text, lane: v.stats.lastLane, model: v.stats.lastReplyLabel || v.stats.lastModel };
     this.talkLog.push(line);
     if (this.talkLog.length > 120) this.talkLog.shift();
     for (const o of this.nearby(v, 3)) this.addMemory(o, `${v.first} said: “${text}”`);
@@ -476,7 +476,7 @@ export class Sim {
     if (extra.burst) req.burst = extra.burst;
     if (this.settings.smallTalkCache && (req.intent === 'small_talk' || req.intent === 'muse') && !req.act && !req.involvesPlayer && !req.burst) {
       const mood = v.mood > 0.3 ? 'up' : v.mood < -0.3 ? 'down' : 'even';
-      req.cacheKey = `${v.id}|${req.intent}|${req.target || ''}|${mood}|${this.day()}`;
+      req.cacheKey = `${this.settings.provider}|${v.id}|${req.intent}|${req.target || ''}|${mood}|${this.day()}`;
       const hit = this.talkCache.get(req.cacheKey);
       if (hit && hit.uses < 1) { hit.uses++; return this.serveCached(v, req, hit); }
     }
@@ -499,7 +499,7 @@ export class Sim {
     const id = ++this.burstSeq;
     const who = this.villagers.filter((v) => !v.busy && !v.away);
     if (!who.length) return null;
-    this.bursts[id] = { id, started: this.clock, total: who.length, done: 0, tokens: 0, maxMs: 0, sumMs: 0, cost: 0 };
+    this.bursts[id] = { id, live: this.settings.provider === 'live', started: this.clock, total: who.length, done: 0, liveReplies: 0, simulatedReplies: 0, fallbacks: 0, tokens: 0, maxMs: 0, sumMs: 0, cost: 0 };
     for (const v of who) this.think(v, { intent: 'small_talk', forced: true }, { burst: id });
     return this.bursts[id];
   }
@@ -518,26 +518,34 @@ export class Sim {
     if (this.useLive()) {
       this.inFlight++;
       this.provider.complete(req, r)
-        .then((res) => { this.inFlight--; this.finish(v, req, r, res, entry); })
-        .catch((err) => {
+        .then((res) => { this.inFlight--; this.finish(v, req, r, res, entry); }, (err) => {
           this.inFlight--;
           this.metrics.total.failed++;
-          if (err && (err.code === 'paused' || err.code === 'nokey')) {
-            // Add-on 34: the host paused live calls. Carry on in demo mode.
-            if (this.settings.provider === 'live') this.emit('notice', 'Live calls are paused on this server, so the village carries on with simulated replies.');
+          const code = err?.code;
+          let reason = 'request failed';
+          if (code === 'paused' || code === 'nokey') {
+            reason = 'live unavailable';
+            if (this.settings.provider === 'live') this.emit('notice', 'Live calls are paused. Using simulated replies.');
             this.settings.provider = 'demo';
-          } else if (err && (err.code === 'cap' || err.code === 429 || err.code === 'visitor')) {
-            if (!this.capReached) this.emit('notice', 'Spend cap reached. The village keeps going on simulated models.');
+          } else if (code === 'cap' || code === 'visitor') {
+            reason = code === 'cap' ? 'spend cap' : 'game limit';
             this.capReached = true;
-          } else this.emit('notice', `A live call failed (${err && err.message}). Using a simulated reply.`);
+            this.capReason = reason;
+            this.emit('notice', reason === 'spend cap' ? 'Spend cap reached. Using simulated replies.' : 'Game limit reached. Using simulated replies.');
+          } else if (code === 'rate' || code === 429) {
+            reason = 'rate limit';
+            this.retryAt = Date.now() + (err.retryAfterMs || 5000);
+          }
           const res = this.demo.completeSync(req, r);
-          res.fallback = true;
+          res.replacementReason = reason;
           this.finish(v, req, r, res, entry);
         });
     } else {
       const res = this.demo.completeSync(req, r);
-      // Demo only: now and then a model "fails" and the server's fallback answers, so the switch is visible.
-      if (this.settings.demoFailures && hashStr(`${this.seed}:${entry.id}`) % 1000 < 5) {
+      if (this.settings.provider === 'live') {
+        res.replacementReason = this.liveBlock();
+      } else if (this.settings.demoFailures && hashStr(`${this.seed}:${entry.id}`) % 1000 < 5) {
+        // Only simulate provider failures in an intentional demo.
         res.fallbackFrom = res.servedModel;
         res.fallbackReason = 'timed out';
         res.servedModel = this.config.models?.fallback || 'glm-5p3-flash';
@@ -547,8 +555,16 @@ export class Sim {
     }
   }
 
+  liveBlock() {
+    if (!this.provider) return 'live unavailable';
+    if (this.capReached) return this.capReason || 'spend cap';
+    if (this.metrics.liveSpend() >= this.settings.sessionCapUsd) return 'spend cap';
+    if (this.retryAt > Date.now()) return 'rate limit';
+    return null;
+  }
+
   useLive() {
-    return this.settings.provider === 'live' && !!this.provider && !this.capReached && this.metrics.liveSpend() < this.settings.sessionCapUsd;
+    return this.settings.provider === 'live' && !this.liveBlock();
   }
 
   flushPending() {
@@ -559,43 +575,91 @@ export class Sim {
     for (const p of due) this.finish(p.v, p.req, p.r, p.res, p.entry);
   }
 
+  // Classify the result before updating counters, labels, caches or burst listeners.
+  resolveReply(v, req, r, res, entry) {
+    let reply = parseReply(res.text);
+    entry.replacementReason = res.replacementReason || null;
+    if (!reply || (!reply.say && !(req.intent === 'vote' && reply.claim))) {
+      entry.parseFailed = true;
+      const empty = !String(res.text ?? '').trim() || !!reply;
+      entry.replacementReason = res.finishReason === 'length' ? 'token limit' : empty ? 'empty reply' : 'invalid JSON';
+      reply = parseReply(JSON.stringify(this.demo.compose(req, r)));
+    }
+    this.screenReply(v, req, r, reply, entry);
+    if (entry.filtered === 'replaced') entry.replacementReason = 'reply filter';
+    if (req.intent === 'vote' && !normalizeVote(this, reply.claim || reply.say)) {
+      entry.replacementReason = 'invalid vote';
+      reply = parseReply(JSON.stringify(this.demo.compose(req, r)));
+    }
+    return reply;
+  }
+
   finish(v, req, r, res, entry) {
+    const reply = this.resolveReply(v, req, r, res, entry);
+    const { replacementReason } = entry;
+    const simulated = !!(res.simulated || replacementReason);
+    const fallback = !!(res.fallbackFrom || replacementReason);
     const rec = res.cached
       ? this.metrics.recordCached({ at: this.clock, villager: v.id, intent: req.intent, lane: 'fast', latencyMs: res.latencyMs, wouldCost: res.wouldCost })
-      : this.metrics.record({ at: this.clock, villager: v.id, intent: req.intent, lane: r.lane, servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage, costUsd: res.costUsd, simulated: res.simulated, escalated: req.escalated, score: r.score, threshold: r.threshold, fallbackFrom: res.fallbackFrom });
-    Object.assign(entry, { served: res.servedModel, latencyMs: res.latencyMs, cost: rec.cost, done: true, simulated: res.simulated, fallback: !!res.fallback, tps: rec.tps || 0, fallbackFrom: res.fallbackFrom || null, fallbackReason: res.fallbackReason || null });
-    if (res.fallbackFrom) this.emit('fallback', { name: v.first, from: String(res.fallbackFrom).split('/').pop(), to: String(res.servedModel).split('/').pop(), reason: res.fallbackReason || 'failed', ms: res.latencyMs });
-    if (req.cacheKey && !res.cached && !this.talkCache.has(req.cacheKey)) this.talkCache.set(req.cacheKey, { text: res.text, cost: rec.cost, uses: 0 });
+      : this.metrics.record({
+          at: this.clock, villager: v.id, intent: req.intent, lane: r.lane,
+          servedModel: res.servedModel, latencyMs: res.latencyMs, usage: res.usage,
+          costUsd: res.costUsd, simulated: res.simulated, escalated: req.escalated,
+          score: r.score, threshold: r.threshold, fallbackFrom: res.fallbackFrom,
+          replacementReason, finishReason: res.finishReason,
+        });
+    const model = String(res.servedModel || '').split('/').pop();
+    const source = res.cached ? 'cache' : simulated ? 'simulated' : 'live';
+    Object.assign(entry, { served: res.servedModel, latencyMs: res.latencyMs, cost: rec.cost, done: true,
+      simulated, source, liveRequest: !res.simulated && !res.cached, finishReason: res.finishReason || null,
+      fallback, tps: rec.tps || 0, fallbackFrom: res.fallbackFrom || null, fallbackReason: res.fallbackReason || replacementReason,
+      say: reply.say, action: reply.action });
+    if (fallback) this.emit('fallback', { name: v.first, from: res.fallbackFrom || model, to: model, reason: res.fallbackReason, replacementReason, ms: res.latencyMs });
+    const escalate = needsEscalation(req, reply, r.lane);
+    if (req.cacheKey && !res.cached && !replacementReason && !escalate && !this.talkCache.has(req.cacheKey)) {
+      this.talkCache.set(req.cacheKey, { text: res.text, cost: rec.cost, uses: 0 });
+    }
     if (req.burst && this.bursts[req.burst]) {
       const b = this.bursts[req.burst];
-      b.done++; b.tokens += res.usage?.completion_tokens || 0; b.maxMs = Math.max(b.maxMs, res.latencyMs); b.sumMs += res.latencyMs; b.cost += rec.cost;
+      b.done++;
+      if (fallback) b.fallbacks++;
+      if (simulated) b.simulatedReplies++; else b.liveReplies++;
+      if (!b.live || !res.simulated) {
+        b.tokens += res.usage?.completion_tokens || 0;
+        b.maxMs = Math.max(b.maxMs, res.latencyMs);
+        b.sumMs += res.latencyMs;
+        b.cost += rec.cost;
+      }
       if (b.done === b.total) this.emit('burst', b);
     }
     v.stats.calls++;
-    v.stats.cost += rec.cost;
-    v.stats.tokens += (res.usage.prompt_tokens || 0) + (res.usage.completion_tokens || 0);
-    v.stats.lastModel = String(res.servedModel || '').split('/').pop();
+    const simulatedRequest = res.simulated && !res.cached;
+    if (simulatedRequest) {
+      v.stats.simCost = (v.stats.simCost || 0) + rec.cost;
+      v.stats.simCalls = (v.stats.simCalls || 0) + 1;
+      v.stats.simMs = (v.stats.simMs || 0) + res.latencyMs;
+    } else if (!res.cached) {
+      v.stats.cost += rec.cost;
+      v.stats.msSum = (v.stats.msSum || 0) + res.latencyMs;
+      v.stats.modelCalls = (v.stats.modelCalls || 0) + 1;
+    }
+    v.stats.tokens += (res.usage?.prompt_tokens || 0) + (res.usage?.completion_tokens || 0);
+    v.stats.lastModel = model;
+    v.stats.lastReplyLabel = replacementReason ? 'Simulated · ' + replacementReason : simulatedRequest ? 'Demo · ' + model : model;
     v.stats.lastLatency = res.latencyMs;
     v.stats.lastLane = r.lane;
     v.stats.lastIntent = req.intent;
     v.stats.lastTps = rec.tps || 0;
-    v.stats.msSum = (v.stats.msSum || 0) + (res.cached ? 0 : res.latencyMs);
-    v.stats.modelCalls = (v.stats.modelCalls || 0) + (res.cached ? 0 : 1);
     if (res.cached) v.stats.cacheHits = (v.stats.cacheHits || 0) + 1;
     this.emit('thought', entry);
     if (this.gameOver) { v.busy = false; return; }
-
-    let reply = parseReply(res.text);
-    if (!reply) { entry.parseFailed = true; reply = parseReply(JSON.stringify(this.demo.compose(req, r))); }
-    if (needsEscalation(req, reply, r.lane)) {
+    if (escalate) {
       entry.escalatedTo = 'strong';
       v.busy = false;
       this.think(v, { intent: 'plot', kind: 'escalated', target: req.target, about: req.about, escalated: true, forced: true }, { ctx: { proposed: reply.action } });
       return;
     }
     sanitizeAction(req, reply);
-    this.screenReply(v, req, r, reply, entry);
-    entry.say = reply.say;
     entry.action = reply.action;
     if (req.intent === 'reflect') {
       const text = String(reply.say || reply.claim || '').slice(0, 200);
@@ -638,7 +702,7 @@ export class Sim {
       } else if (f.flagged) {
         reply[k] = f.text;
         this.safety.filtered++;
-        entry.filtered = f.reasons.join(', ');
+        if (entry.filtered !== 'replaced') entry.filtered = f.reasons.join(', ');
       }
     }
   }
@@ -784,8 +848,13 @@ export class Sim {
     const { rng, metrics, errandId, settings, ...rest } = data;
     Object.assign(sim, rest);
     sim.byId = Object.fromEntries(sim.villagers.map((v) => [v.id, v]));
-    sim.metrics.total = metrics.total;
-    sim.metrics.calls = metrics.calls;
+    sim.metrics = Metrics.restore(metrics);
+    if (!metrics.total.upstream && !metrics.total.live) {
+      for (const { stats } of sim.villagers) {
+        stats.simCost = stats.cost; stats.simCalls = stats.modelCalls; stats.simMs = stats.msSum;
+        stats.cost = stats.modelCalls = stats.msSum = 0;
+      }
+    }
     sim.rng.setState(rng.sim); sim.vrng.setState(rng.village); sim.demo.rng.setState(rng.demo); sim.whatIfDemo.rng.setState(rng.whatIf);
     sim.pending = []; sim.inFlight = 0; sim.bubbles = []; sim.ripples = []; sim.playerOffer = null;
     for (const v of sim.villagers) { v.busy = false; v.thinking = null; v.queued = null; if (v.nextThink < sim.clock) v.nextThink = sim.clock + 0.5; }

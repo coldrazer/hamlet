@@ -33,7 +33,7 @@ export function drawTimeline(canvas, sim, opts = {}) {
     g.fillStyle = fast ? colors.fast : colors.strong;
     if (fast) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
     else { g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillRect(-3.2, -3.2, 6.4, 6.4); g.restore(); }
-    if (e.fallbackFrom) { g.strokeStyle = colors.bad; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke(); }
+    if (e.fallback || e.fallbackFrom) { g.strokeStyle = colors.bad; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke(); }
     if (e.cached) { g.strokeStyle = '#a8977d'; g.lineWidth = 1; g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke(); }
     if (e.escalated || e.escalatedTo) { g.strokeStyle = '#f5c451'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke(); }
     if (opts.selectedId === e.id) { g.strokeStyle = '#f1e6d2'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 8, 0, Math.PI * 2); g.stroke(); }

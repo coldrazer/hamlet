@@ -53,14 +53,18 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     const s = state(id);
     minute = minute.filter((x) => t - x < 60_000);
     s.calls = s.calls.filter((x) => t - x < 60_000);
-    if (minute.length >= caps.callsPerMinute || s.calls.length >= caps.sessionCallsPerMinute) return reject('rate', 429, { error: 'Too many calls this minute' });
+    const throttle = (calls) => reject('rate', 429, {
+      error: 'Too many calls this minute', retryAfterMs: 60_000 - (t - (calls[0] ?? t)),
+    });
+    if (minute.length >= caps.callsPerMinute) return throttle(minute);
+    if (s.calls.length >= caps.sessionCallsPerMinute) return throttle(s.calls);
     const vs = visitorState(visitor);
     if (publicDemo) {
       vs.calls = vs.calls.filter((x) => t - x < 60_000);
       vs.spend = vs.spend.filter((x) => t - x.t < 3600_000);
       for (const [sid, at] of vs.sessions) if (t - at > 3600_000) vs.sessions.delete(sid);
       if (!vs.sessions.has(id) && vs.sessions.size >= (caps.visitorGamesPerHour ?? 4)) return reject('visitor', 429, { error: 'Too many new games from here this hour' });
-      if (vs.calls.length >= (caps.visitorCallsPerMinute ?? 90)) return reject('visitor', 429, { error: 'Too many calls from here this minute' });
+      if (vs.calls.length >= (caps.visitorCallsPerMinute ?? 90)) return throttle(vs.calls);
     }
     const laneCfg = config.lanes[lane];
     const est = Math.max(costOf(config.models?.strong || model, { prompt_tokens: Math.ceil(msgs.reduce((a, m) => a + m.content.length, 0) / 3), completion_tokens: laneCfg.maxTokens }), 0.0005);
@@ -115,6 +119,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       const { res, data } = out;
       const latencyMs = now() - started;
       const text = data?.choices?.[0]?.message?.content ?? '';
+      const finishReason = data?.choices?.[0]?.finish_reason ?? null;
       const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || (fallbackFrom ? fb : model);
       const u = data?.usage || {};
       const usage = { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0, cached_tokens: u.prompt_tokens_details?.cached_tokens || 0 };
@@ -123,7 +128,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       hourly.push({ t: now(), cost });
       vs.spend.push({ t: now(), cost });
       totals.ok++; totals.spendUsd += cost; totals.msSum += latencyMs; if (fallbackFrom) totals.fallbacks++;
-      return { status: 200, body: { text, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
+      return { status: 200, body: { text, finishReason, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
     }
   }
 

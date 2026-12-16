@@ -43,7 +43,7 @@ export function createWhatIf({ $, esc, usd, ms, intentLabel, getSim }) {
     current = e;
     sim.paused = true;
     $('#wiHead').innerHTML = `<b>${esc(e.name)}</b>, ${esc(intentLabel[e.intent] || e.intent)} at ${esc(e.at)} · score ${e.score.toFixed(2)} vs bar ${e.threshold.toFixed(2)}`;
-    $('#wiOrig').innerHTML = side(`What happened (${e.lane} lane)`, e.lane, String(e.served || e.model || '').split('/').pop(), e.latencyMs, e.cost, e.say, e.action, e.simulated ? 'simulated' : 'live');
+    $('#wiOrig').innerHTML = side(`What happened (${e.lane} lane)`, e.lane, String(e.served || e.model || '').split('/').pop(), e.latencyMs, e.cost, e.say, e.action, e.replacementReason ? 'simulated · ' + e.replacementReason : e.source || (e.simulated ? 'simulated' : 'live'));
     $('#wiVerdict').textContent = '';
     box.hidden = false;
     ask();

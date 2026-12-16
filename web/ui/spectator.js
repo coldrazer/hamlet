@@ -48,9 +48,9 @@ export function overlayData(sim, { lines = 4 } = {}) {
       ['Fast', s.fastAvgMs ? `${Math.round(s.fastAvgMs)} ms` : '-'],
       ['Strong', s.strongAvgMs ? `${(s.strongAvgMs / 1000).toFixed(1)} s` : '-'],
       ['Peak', s.peakTps ? `${Math.round(s.peakTps)} tok/s` : '-'],
-      ['Spend', `$${s.cost.toFixed(3)}`],
+      ['Spend', `$${s.spend.toFixed(3)}`],
     ],
-    mode: sim.useLive() ? 'live' : 'demo',
+    mode: s.mode,
     talk,
   };
 }

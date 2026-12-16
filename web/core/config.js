@@ -10,8 +10,9 @@ export const DEFAULT_CONFIG = {
     fallback: 'accounts/fireworks/models/glm-5p3-flash',
   },
   lanes: {
-    fast: { maxTokens: 120, temperature: 0.8 },
-    strong: { maxTokens: 360, temperature: 0.6 },
+    // Reasoning and the final JSON share the completion budget.
+    fast: { maxTokens: 512, temperature: 0.8 },
+    strong: { maxTokens: 1024, temperature: 0.6 },
   },
   // Nexus docs (checked Dec 14) name no API field for effort. Off until tested.
   sendReasoningEffort: false,

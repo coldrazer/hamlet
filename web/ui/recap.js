@@ -2,7 +2,7 @@
 export function recapText(sim, g) {
   const s = g.summary;
   const moves = sim.playerMoves.filter((m) => m.kind !== 'note').slice(-4).map((m) => `- ${m.text}`).join('\n');
-  return `Hamlet · ${sim.errand.title}: ${g.win ? 'done' : 'not this time'}\n${g.reason}\n${moves ? moves + '\n' : ''}${s.calls} villager thoughts, ${(s.fastShare * 100).toFixed(0)}% on the fast lane, ${s.escalated} escalated, spend ${s.cost.toFixed(3)} USD${sim.settings.provider === 'live' ? '' : ' (simulated)'} vs ${s.strongOnlyCost.toFixed(3)} all-strong.`;
+  return `Hamlet · ${sim.errand.title}: ${g.win ? 'done' : 'not this time'}\n${g.reason}\n${moves ? moves + '\n' : ''}${s.calls} villager thoughts, ${(s.fastShare * 100).toFixed(0)}% on the fast lane, ${s.escalated} escalated, ${s.liveReplies} live replies, ${s.simulatedReplies} simulated, ${s.hasLive ? 'live' : 'simulated'} spend ${s.spend.toFixed(3)} USD vs ${s.strongOnlyCost.toFixed(3)} all-strong.`;
 }
 
 function wrap(g, text, x, y, maxW, lh, maxLines) {
@@ -51,10 +51,10 @@ export function drawRecap(canvas, sim, g) {
   stat('Villager thoughts', String(s.calls), 60);
   stat('On the fast lane', `${(s.fastShare * 100).toFixed(0)}%`, 130, '#3fd0ff');
   stat('Escalated to strong', String(s.escalated), 200, '#ff5ad9');
-  stat(sim.settings.provider === 'live' ? 'Model spend' : 'Model spend (simulated)', `$${s.cost.toFixed(3)}`, 270);
+  stat(s.hasLive ? 'Estimated live spend' : 'Model spend (simulated)', `$${s.spend.toFixed(3)}`, 270);
   stat('If every thought went strong', `$${s.strongOnlyCost.toFixed(3)}`, 340, '#a8977d');
   c.fillStyle = '#a8977d'; c.font = '16px system-ui, sans-serif';
-  c.fillText(`Routed by Fireworks Nexus Auto · effort ${sim.settings.effort} · seed ${sim.seed}`, 780, 420);
+  c.fillText(`${s.liveReplies} live · ${s.simulatedReplies} simulated · ${s.cached} cached`, 780, 420);
   // lane bar
   c.fillStyle = '#ff5ad9'; c.fillRect(780, 450, 360, 12);
   c.fillStyle = '#3fd0ff'; c.fillRect(780, 450, 360 * s.fastShare, 12);

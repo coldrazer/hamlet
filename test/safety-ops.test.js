@@ -99,7 +99,8 @@ test('31-32: demo games never trip the guard or the filter, so seeds replay as b
 
 // ---------- 33: per-visitor limits ----------
 test('33 limits: on the public demo one visitor can only start a few games an hour and spend so much', async () => {
-  const cfg = { ...DEFAULT_CONFIG, caps: { ...DEFAULT_CONFIG.caps, visitorGamesPerHour: 2, visitorHourlyUsd: 0.002 } };
+  // Leave room for two calls including the larger completion reservation.
+  const cfg = { ...DEFAULT_CONFIG, caps: { ...DEFAULT_CONFIG.caps, visitorGamesPerHour: 2, visitorHourlyUsd: 0.003 } };
   const p = createProxy({ config: cfg, apiKey: 'k', publicDemo: true, fetchImpl: okFetch({ prompt_tokens: 3000, completion_tokens: 200 }) });
   assert.equal((await p.think({ sessionId: 'g1', messages: msgs }, { visitor: 'v1' })).status, 200);
   assert.equal((await p.think({ sessionId: 'g2', messages: msgs }, { visitor: 'v1' })).status, 200);

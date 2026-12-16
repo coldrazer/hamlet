@@ -87,6 +87,7 @@ h3 { margin: 14px 0 6px; font-size: 0.95em; color: var(--accent); }
 #talkHint { position: absolute; right: 12px; bottom: 12px; background: var(--accent); color: #241a0b; font-weight: 700; border: none; }
 
 #toasts { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; max-width: min(360px, calc(100% - 20px)); pointer-events: none; }
+#stage:has(#tutorial:not([hidden])) #toasts { top: auto; bottom: 112px; }
 .toast { background: rgba(34, 29, 23, 0.96); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 7px 10px; font-size: 0.88em; pointer-events: auto; }
 .toast .row { display: flex; gap: 6px; margin-top: 6px; }
 #meetingBar { position: absolute; top: 10px; left: 10px; background: rgba(34, 29, 23, 0.96); border: 1px solid var(--accent); border-radius: 10px; padding: 8px 10px; min-width: 220px; max-width: calc(100% - 20px); font-size: 0.88em; }

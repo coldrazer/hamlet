@@ -208,7 +208,7 @@ function plotText(sim, v, plan, c) {
   if (plan.kind === 'accuse_theft') return `You believe ${c.aboutFirst} emptied the chapel collection box. ${c.aboutFirst} is right here. Decide: accuse them in front of everyone, or hold your tongue with none.`;
   if (plan.kind === 'report') return `You suspect ${c.aboutFirst} emptied the chapel collection box. Corwin the watchman is here. Use report with about="${c.aboutFirst}", or keep quiet with none.`;
   if (plan.kind === 'counsel') return `${c.targetName} holds a grudge that is souring the village. Counsel them toward peace with counsel, or say nothing with none.`;
-  if (plan.kind === 'escalated') return `You were about to ${plan.proposed} ${c.targetName || c.aboutFirst || 'someone'}. This would change village life. Think it through: go ahead, or choose something milder.`;
+  if (plan.kind === 'escalated') return `You were about to ${c.proposed} ${c.targetName || c.aboutFirst || 'someone'}. This would change village life. Think it through: go ahead, or choose something milder.`;
   if (plan.kind === 'beat') return plan.beatText;
   return 'Something important is happening. Decide what you do.';
 }

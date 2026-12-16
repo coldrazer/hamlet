@@ -256,10 +256,12 @@ export class LiveProvider {
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.code = data.code || res.status;
+      err.retryAfterMs = data.retryAfterMs;
       throw err;
     }
     return {
       text: data.text,
+      finishReason: data.finishReason ?? null,
       servedModel: data.servedModel || route.model,
       latencyMs: data.latencyMs ?? Date.now() - started,
       usage: data.usage || {},

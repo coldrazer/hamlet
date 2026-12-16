@@ -40,7 +40,7 @@ Every thought gets an importance score from its intent (muse, small talk, gossip
 
 Routing modes in Settings:
 
-- **Nexus Auto** (default): every call goes to model `auto`; the served model comes back in the response and is shown in the panel. Hamlet's lane decides the token limit, temperature and prompt.
+- **Nexus Auto** (default): every call goes to model `auto`; the served model comes back in the response and is shown in the panel. Hamlet's lane decides the token limit, temperature and prompt. The default completion budgets are 512 tokens for fast and 1,024 for strong. Reasoning and the final JSON share that allowance.
 - **Two lanes:** fast and strong models named in config.
 - **Fast only / Strong only:** for comparison.
 
@@ -50,7 +50,7 @@ Nexus has no documented API field for effort (checked Dec 14). Hamlet applies ef
 
 Enforced on the server: $2 per session, $3 per hour across all sessions, 240 calls a minute. `PUBLIC_DEMO=1` lowers the session cap to $1. Past a cap the village keeps running on simulated replies.
 
-With `PUBLIC_DEMO=1` each visitor (a hashed address) also gets at most 90 live calls a minute, $1.50 an hour and 4 new games an hour. Calls still waiting on the model hold an upper estimate of their cost, so many calls at once can't carry spend past a cap.
+With `PUBLIC_DEMO=1` each visitor (a hashed address) also gets at most 90 live calls a minute, $1.50 an hour and 4 new games an hour. Requests in flight reserve an estimated cost. A temporary rate limit switches to simulated replies until the server's retry window opens. Session and hourly spending limits apply separately.
 
 ## Running it in public
 
@@ -79,6 +79,7 @@ The browser sends nothing to a static host or when it's offline.
 - **Speed meter.** Every reply shows output tokens per second (over the whole call, waiting included), per villager, per lane and per served model.
 - **Budget slider.** Drag the hourly budget in the Models tab and watch the router raise or lower the strong-lane bar as spend moves past it.
 - **Visible fallback.** If a model times out or returns a 5xx, the server asks the fallback model (`models.fallback`) once and says so. The switch shows as a toast, a red cross on the timeline and a tag in the Router tab. Demo mode simulates about 1 failure in 200 so you can see it (Settings, off switch).
+- **Reply sources.** Models and the Nexus report separate live replies, simulated replies and cache hits. A response that runs out of tokens before producing usable JSON still counts toward live spend. Its replacement is marked simulated, with the reason in Router. The JSON export reports estimated live cost in `spendUsd` and simulated cost in `simulatedSpendUsd`. In mixed sessions, model speed and cost comparisons use live calls only.
 - **Everyone think now.** One button asks all idle villagers at once and reports how long the whole village took against the time one-at-a-time would take. Up to 20 calls run in parallel (Settings). Replies aren't streamed yet.
 - **Small-talk cache.** A villager may reuse one of their own small-talk lines once a day with no model call; the saving shows in the Models tab.
 - **Leaderboard and model badges.** Cheapest, fastest and priciest villagers per thought; every line in the Talk tab carries the model that said it.

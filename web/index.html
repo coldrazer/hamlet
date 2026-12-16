@@ -84,19 +84,32 @@
   </aside>
 </main>
 
-<div id="startScreen" class="overlay">
-  <div class="start-map-wrap" aria-hidden="true"><canvas id="startMap" class="start-map"></canvas></div>
-  <div class="card wide">
-    <h1>Hamlet</h1>
-    <p class="lede" data-i18n="start.lead">Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.</p>
-    <h2 data-i18n="start.errand">Pick your errand</h2>
-    <div id="errandCards" class="errands"></div>
-    <div class="start-row">
-      <label><span data-i18n="start.models">Models</span> <select id="startProvider"></select></label>
+<div id="startScreen" class="overlay" aria-labelledby="startTitle" role="region">
+  <div class="start-map-wrap" aria-hidden="true"><img id="startMap" class="start-map" src="village.webp" fetchpriority="high" alt=""></div>
+  <div class="card start-menu">
+    <div class="start-crest" aria-hidden="true">
+      <svg viewBox="0 0 92 32" fill="currentColor">
+        <path d="M0 28h92v1H0zM10 27l6-10h-3l6-10 6 10h-3l6 10zm55 0 7-11h-3l6-10 6 10h-3l6 11z"/>
+        <path fill-rule="evenodd" d="M36 27V14l10-11 10 11v13h-7v-7h-6v7zm8-14h4v4h-4zM22 21l7-9 6 8v7H22zm6 0h3v4h-3zm29-3 6-7 7 8v8H57zm4 2h3v4h-3z"/>
+        <path d="M46 7V0l9 2-8 2v3zM3 15l1-3 1 3 3 1-3 1-1 3-1-3-3-1zm83-6 1-3 1 3 3 1-3 1-1 3-1-3-3-1z"/>
+      </svg>
     </div>
-    <p class="muted small" id="modeNote"></p>
-    <div class="row start-actions"><button id="startBtn" class="primary" data-i18n="start.enter">Enter the village</button><button id="continueBtn" hidden>Continue</button><button id="dailyBtn"><span data-i18n="start.daily">Today’s village</span> <span id="dailyDate" class="muted small"></span></button></div>
-    <div class="row start-links"><button id="howBtn" class="link" data-i18n="start.how">How to play</button><button id="startSettingsBtn" class="link" data-i18n="start.settings">Settings</button></div>
+    <h1 id="startTitle">Hamlet</h1>
+    <p class="lede" data-i18n="start.lead">20 thinking villagers · 3 days · 1 vote</p>
+    <h2 id="errandHeading" data-i18n="start.errand">Pick your errand</h2>
+    <div id="errandCards" class="errands" role="group" aria-labelledby="errandHeading"></div>
+    <p id="errandBlurb" aria-live="polite"></p>
+    <label class="start-mode">
+      <span data-i18n="start.models">Models</span>
+      <select id="startProvider" aria-describedby="modeNote"></select>
+    </label>
+    <p id="modeNote" aria-live="polite"></p>
+    <div class="start-actions">
+      <button id="startBtn" class="primary"><span data-i18n="start.enter">Enter the village</span><svg aria-hidden="true" width="24" height="18" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 9h21m-8-8 8 8-8 8"/></svg></button>
+      <button id="continueBtn" hidden>Continue</button>
+      <button id="dailyBtn"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5"><rect x="2" y="4" width="14" height="12" rx="2"/><path d="M6 1v5m6-5v5M2 8h14m-11 4h3m2 0h3"/></svg><span data-i18n="start.daily">Today’s village</span><span id="dailyDate"></span></button>
+    </div>
+    <div class="start-links"><button id="howBtn" data-i18n="start.how">How to play</button><button id="startSettingsBtn" data-i18n="start.settings">Settings</button></div>
     <details class="start-more">
       <summary data-i18n="start.moreOpts">More options</summary>
       <div class="start-row">
@@ -107,8 +120,8 @@
       <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>
       <div class="row"><input id="codeInput" placeholder="Village code, like HAM-XY-WN" autocomplete="off"><button id="codeBtn">Use code</button></div>
       <div class="row"><input id="saveCodeInput" placeholder="Save code, like oak-river-lamp-wren-42" autocomplete="off"><button id="saveCodeBtn">Load save</button></div>
+      <p class="muted small" data-i18n="start.hint">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
     </details>
-    <p class="muted small" data-i18n="start.hint">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
     <p class="muted small" id="coopNote" hidden>Second player: I J K L to walk, O to talk to whoever is nearest. You share one purse and one reputation: the village sees you as one party.</p>
   </div>
 </div>

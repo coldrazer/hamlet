@@ -1,6 +1,6 @@
 // Hamlet in the browser: drawing, input and panels around the Sim.
 import { Sim } from './core/sim.js';
-import { W, H, TILE, T, BUILDINGS, PROPS, idx, DISTRICTS, SIGNPOSTS, decorFor, mapPlaces, buildWorld } from './core/world.js';
+import { W, H, TILE, T, BUILDINGS, PROPS, idx, DISTRICTS, SIGNPOSTS, decorFor, mapPlaces } from './core/world.js';
 import { mapPins, drawTownMap, hitMap, edgeMarker, walkTargetOf, PIN_KINDS, boardNotes, voteDots, VOTE_COLORS, NO_VOTE } from './ui/townmap.js';
 import { ERRANDS, projectTally, errandOptions } from './core/errands.js';
 import { LiveProvider } from './core/providers.js';
@@ -133,27 +133,49 @@ function startSpectator() {
   $('#overlay').hidden = false;
 }
 
+// Faceted emblems for the four errands and the scenario editor.
+const ERRAND_ART = {
+  peacemaker: '<path fill="#8cc887" d="M17 32 6 26 3 15l11 6zm5-6 3-13 11-5-2 12zM17 19 9 10l2-9 9 9z"/><path fill="#487f5f" d="M17 32 3 15l11 6zm5-6L36 8l-2 12zM17 19 11 1l9 9z"/><path stroke="#d5e8a0" stroke-width="2" d="M18 38 26 6m-6 23-8-6m10-2 7-6"/>',
+  kingmaker: '<path fill="#ffcf62" d="M6 29 2 9l10 8 8-13 8 13 10-8-4 20z"/><path fill="#d48139" d="m2 9 10 8 8 10zm18 18 8-10L38 9zM6 29h28v5H6z"/><path fill="#fff2af" d="m12 17 8-13v23zM6 29h28v2H6z"/><path fill="#b54536" d="m20 14 4 5-4 5-4-5z"/>',
+  schemer: '<path fill="#b99bda" fill-rule="evenodd" d="M2 8 20 14 38 8 33 26 25 30 20 26 15 30 7 26zM8 16l4 6 5 1-3-5zm24 0-4 6-5 1 3-5z"/><path fill="#81669d" d="m2 8 6 8 9 7-2 7-8-4zm36 0-6 8-9 7 2 7 8-4z"/><path fill="#e8ceff" d="m2 8 18 6 18-6-18 11z"/>',
+  watch: '<path fill="#92cce2" d="M4 8 20 2 36 8 33 26 20 37 7 26z"/><path fill="#5286a5" d="M20 2 36 8 33 26 20 37z"/><path fill="#24516a" d="m8 11 12-5 12 5-3 13-9 8-9-8z"/><path fill="#ffdc77" d="m20 9 3 7 6 2-6 3-3 7-3-7-6-3 6-2z"/><path fill="#fff8cf" d="m20 9 3 7 6 2h-9z"/>',
+  custom: '<path fill="#f7d693" d="M5 4h30v28L5 36z"/><path fill="#99704c" d="M9 10h20v3H9zm0 6h17v3H9zm0 6h11v3H9z"/>',
+};
+
+function showStart(visible) {
+  $('#startScreen').hidden = !visible;
+  $('#hud').inert = $('#layout').inert = visible;
+}
+
 function buildStart() {
-  try { paintStartMap(); } catch (err) { console.warn('start map', err); }
+  showStart(true);
   const cards = $('#errandCards');
   cards.innerHTML = '';
   const custom = store.get('hamlet.scenario', null);
-  const list = Object.values(ERRANDS).map((e) => ({ ...e }));
+  const list = Object.values(ERRANDS);
   if (custom) list.push({ id: 'custom', title: `Yours: ${custom.title}`, blurb: custom.blurb || custom.motion });
   if (state.errand === 'custom' && !custom) state.errand = 'watch';
+  function choose(e) {
+    state.errand = e.id;
+    $('#errandBlurb').textContent = e.blurb;
+    for (const card of cards.children) card.setAttribute('aria-pressed', String(card.dataset.id === e.id));
+  }
   for (const e of list) {
     const b = document.createElement('button');
-    b.innerHTML = `<b>${esc(e.title)}</b><span>${esc(e.blurb)}</span>`;
-    b.className = e.id === state.errand ? 'on' : '';
-    b.onclick = () => { state.errand = e.id; [...cards.children].forEach((c) => c.classList.remove('on')); b.classList.add('on'); };
+    b.dataset.id = e.id;
+    b.innerHTML = `<svg aria-hidden="true" viewBox="0 0 40 40">${ERRAND_ART[e.id]}</svg><b>${esc(e.title)}</b>`;
+    b.onclick = () => choose(e);
     cards.appendChild(b);
   }
+  choose(list.find(e => e.id === state.errand));
   const sel = $('#startProvider');
-  sel.innerHTML = `<option value="demo">Demo: simulated Nexus Auto, no key</option>` + (state.live ? `<option value="live" selected>Live: Fireworks Nexus Auto</option>` : '');
+  const live = state.live && sel.value !== 'demo';
+  sel.innerHTML = '<option value="demo">Demo · Simulated</option>' + (state.live ? '<option value="live">Live · Fireworks Nexus Auto</option>' : '');
+  sel.value = live ? 'live' : 'demo';
   const note = () => {
     $('#modeNote').textContent = sel.value === 'live'
-      ? `Live mode calls Fireworks through this server. Spend stops at $${state.serverCaps?.sessionUsd ?? 2} for this session and the village carries on with simulated replies.`
-      : state.live ? 'Demo mode simulates the models; nothing is billed.' : 'Demo mode: models are simulated in your browser and nothing is billed. Run the Hamlet server with a Fireworks key for live mode.';
+      ? `$${state.serverCaps?.sessionUsd ?? 2} session limit. Replies switch to demo at the limit.`
+      : 'Villagers reply locally. No API calls or charges.';
   };
   sel.onchange = note;
   note();
@@ -180,7 +202,7 @@ function buildStart() {
   };
   $('#saveCodeBtn').onclick = async () => { const save = await state.ops.loadFromCode($('#saveCodeInput').value); if (save) loadGame(save); };
   $('#saveCodeInput').onkeydown = (e) => { if (e.key === 'Enter') $('#saveCodeBtn').click(); };
-  $('#againBtn').onclick = () => { $('#endScreen').hidden = true; $('#startScreen').hidden = false; };
+  $('#againBtn').onclick = () => { $('#endScreen').hidden = true; showStart(true); };
   // Add-ons 42 and 43 from the start screen.
   $('#howBtn').onclick = () => { state.wantTutorial = true; startGame(); };
   $('#startSettingsBtn').onclick = () => openSettingsDialog();
@@ -256,7 +278,7 @@ function begin(sim, { loaded = false } = {}) {
   sim.on('gameover', (g) => { sound.play(g.win ? 'win' : 'lose'); voices.stop(); });
   sim.on('day', () => sound.play('rooster'));
   $('#errandName').textContent = `${sim.daily ? `Today’s village (${sim.daily.date}) · ` : ''}Errand: ${sim.errand.title}${sim.companion ? ' · two players' : ''}`;
-  $('#startScreen').hidden = true;
+  showStart(false);
   $('#endScreen').hidden = true;
   state.faces.clear();
   state.track = null;
@@ -670,22 +692,6 @@ function drawNoticeBoard(sim, cam, fs) {
   ctx.font = `${fs}px ui-serif, Georgia, serif`;
   lines.forEach((l, i) => ctx.fillText('• ' + l, x0 + 8, y0 + lh * (i + 2)));
   ctx.restore();
-}
-
-// PR 11: a slow pan over the town behind the start screen. Drawn once; CSS moves it.
-function paintStartMap() {
-  const c = document.querySelector('#startMap');
-  if (!c || !c.getContext) return;
-  const vw = Math.max(320, globalThis.innerWidth || 1280), vh = Math.max(320, globalThis.innerHeight || 800);
-  const w = Math.round(vw * 1.5), h = Math.round(Math.max(vh * 1.3, (w * H) / W));
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
-  c.style.width = w + 'px'; c.style.height = h + 'px';
-  const g = c.getContext('2d');
-  if (!g) return;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const names = Object.fromEntries(DISTRICTS.map((d) => [d.id, districtName(d.id)]));
-  drawTownMap(g, { world: buildWorld(1214), villagers: [] }, w, h, { names, villagers: false });
 }
 
 // PR 11: how the village voted, as a small map. Each villager sits at their workplace in their vote's colour.
@@ -1231,7 +1237,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
   on('setFeedbackBtn', () => { closeEditor(); state.ops.openFeedback(); });
   on('tutBtn', () => { closeEditor(); if (state.sim && !state.sim.gameOver) state.tutorial.start(); else { state.wantTutorial = true; toast('The tutorial starts when you enter the village.'); } });
   if (!inGame) return;
-  on('newGameBtn', () => { buildStart(); $('#startScreen').hidden = false; });
+  on('newGameBtn', () => { state.sim = null; state.keys.clear(); state.keys2?.clear(); buildStart(); });
   on('saveBtn', () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); });
   on('loadBtn', () => loadGame());
   if (state.features?.cloudSave) on('codeSaveBtn', () => state.ops.saveToCode());
@@ -1529,6 +1535,7 @@ function wireInput() {
   // Add-on 49: the second player walks with I J K L.
   const keyMap2 = { KeyI: 'up', KeyK: 'down', KeyJ: 'left', KeyL: 'right' };
   addEventListener('keydown', (e) => {
+    if (!$('#startScreen').hidden) return;
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     const sim = state.sim;
     if (!sim) return;

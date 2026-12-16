@@ -7,7 +7,7 @@ export const LANGS = { en: 'English', es: 'Español' };
 
 const ES = {
   // start screen
-  'start.title': 'Hamlet', 'start.lead': 'Veinte aldeanos. Cada uno pensando, cada pocos segundos. La charla trivial va a modelos rápidos y baratos; los giros de la trama, a otros más fuertes. El panel muestra quién usó qué modelo, cuánto tardó y cuánto costó.',
+  'start.title': 'Hamlet', 'start.lead': '20 aldeanos que piensan · 3 días · 1 voto',
   'start.hint': 'Muévete con las flechas o WASD, o toca donde quieras ir. Pulsa E o toca a un aldeano para hablar. Tres días de juego, unos 18 minutos. La aldea vota en la asamblea del día 3.',
   'start.errand': 'Elige tu encargo', 'start.enter': 'Entrar en la aldea', 'start.continue': 'Continuar',
   'start.how': 'Cómo se juega', 'start.settings': 'Ajustes', 'start.daily': 'Aldea del día', 'start.coop': 'Dos jugadores en un teclado',
@@ -76,7 +76,7 @@ const ES = {
 };
 
 const EN = {
-  'start.title': 'Hamlet', 'start.lead': 'Twenty villagers. Every one of them thinking, every few seconds. Small talk runs on fast cheap models; plot turns go to stronger ones. The panel shows who used which model, how long it took and what it cost.',
+  'start.title': 'Hamlet', 'start.lead': '20 thinking villagers · 3 days · 1 vote',
   'start.hint': 'Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.',
   'start.errand': 'Pick your errand', 'start.enter': 'Enter the village', 'start.continue': 'Continue',
   'start.how': 'How to play', 'start.settings': 'Settings', 'start.daily': 'Today’s village', 'start.coop': 'Two players on one keyboard',

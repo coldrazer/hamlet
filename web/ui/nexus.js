@@ -40,7 +40,7 @@ export function reportHtml(r, { esc, usd }) {
   const rows = r.models.map((m) => `<tr><td>${esc(m.model)}</td><td class="num">${m.calls}</td><td class="num">${m.avgMs}ms</td><td class="num">${m.tokensPerSec}</td><td class="num">${usd(m.costUsd)}</td></tr>`).join('');
   return `<h3>Nexus report</h3>
     <p class="small">${esc(r.mode)} · ${r.liveReplies} live replies · ${r.simulatedReplies} simulated · ${r.cacheHits} cached</p>
-    <p class="small">${r.liveRequests} live responses · ${r.failedRequests} requests failed · ${r.replacedLiveReplies} live responses replaced · ${r.modelRetries} model switches</p>
+    <p class="small">${r.liveRequests} live responses · ${r.failedRequests} requests failed · ${r.replacedLiveReplies} live responses replaced · ${r.modelRetries} routing fallbacks</p>
     <p class="small">${esc(reasonCounts(r.fallbackReasons))}</p>
     <p class="small">Estimated live spend ${usd(r.spendUsd)} · simulated cost ${usd(r.simulatedSpendUsd)} · ${r.replays} replays</p>
     <p class="small">${r.mode === 'demo (simulated)' ? 'Simulated' : 'Live'} model calls · all-strong estimate ${usd(r.allStrongUsd)} · estimated wait saved ${r.waitSavedSec}s</p>

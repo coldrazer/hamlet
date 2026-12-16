@@ -12,6 +12,9 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
   // Calls still waiting on the model hold an upper estimate of their cost, so
   // many calls at once can't carry spend past a cap (found by the load test).
   let pendingAll = 0;
+  // Cache model-level access denials only. A changed key gets a fresh proxy.
+  const unavailableUntil = new Map();
+  const checking = new Map();
   const allowed = new Set([...Object.values(config.models), 'auto']);
   // Add-on 33: on the public demo each visitor (a hashed address) also has
   // a call rate, an hourly spend and a limit on fresh game ids.
@@ -99,7 +102,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
         try {
           const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify({ ...payload, model: m }), signal: ac.signal });
           const d = await r.json().catch(() => ({}));
-          if (!r.ok) return { ok: false, retry: r.status >= 500, why: `Upstream ${r.status}: ${String(d?.error?.message || d?.error || '').slice(0, 200)}`, ms: now() - t0 };
+          if (!r.ok) return { ok: false, retry: r.status >= 500, unavailable: r.status === 403 || r.status === 404, why: `Upstream ${r.status}`, ms: now() - t0 };
           return { ok: true, res: r, data: d, ms: now() - t0 };
         } catch (e) {
           return { ok: false, retry: true, why: e.name === 'AbortError' ? 'Upstream timed out' : 'Upstream unreachable', ms: now() - t0 };
@@ -108,14 +111,36 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
         }
       }
       const started = now();
-      let out = await call(model);
+      const auto = config.models.auto || 'auto';
+      const direct = model !== auto && model !== 'auto';
+      const fb = direct ? auto : config.models.fallback || auto;
+      // Share only the access check, never a villager's prompt or answer.
+      // A slow first reply must not serialize a whole burst on a supported model.
+      async function directCall() {
+        const pending = checking.get(model);
+        if (pending) await pending;
+        if (unavailableUntil.get(model) > now()) return { unavailable: true, why: 'Model access unavailable' };
+        const request = call(model).then(result => {
+          if (result.unavailable) unavailableUntil.set(model, now() + 300_000);
+          return result;
+        });
+        if (!pending) {
+          const wait = new Promise(resolve => {
+            const timer = setTimeout(resolve, 400);
+            request.finally(() => { clearTimeout(timer); resolve(); });
+          });
+          checking.set(model, wait);
+          wait.then(() => checking.delete(model));
+        }
+        return request;
+      }
+      let out = await (direct ? directCall() : call(model));
       let fallbackFrom = null, fallbackReason = null;
-      const fb = config.models?.fallback;
-      if (!out.ok && out.retry && fb && fb !== model) {
+      if (!out.ok && (out.retry || (direct && out.unavailable))) {
         fallbackFrom = model; fallbackReason = out.why;
         out = await call(fb);
       }
-      if (!out.ok) return reject('upstream', 502, { error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why });
+      if (!out.ok) return reject('upstream', 502, { fallbackFrom, fallbackReason, latencyMs: now() - started, error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why });
       const { res, data } = out;
       const latencyMs = now() - started;
       const text = data?.choices?.[0]?.message?.content ?? '';

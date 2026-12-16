@@ -366,7 +366,9 @@ body.reduced .start-map { animation: none; }
 .errands [aria-pressed=true]::after { content: ""; width: 8px; height: 8px; background: currentColor; transform: rotate(45deg); margin-left: auto; flex: none; }
 #errandBlurb { margin: 14px auto 16px; line-height: 1.5; min-height: 3em; text-wrap: pretty; overflow-wrap: anywhere; }
 .start-mode { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-weight: 600; }
-.start-mode select { min-width: 0; flex: 1; font-weight: 500; padding: 7px 10px; }
+.start-mode label { display: grid; min-width: 0; flex: 1; text-align: left; gap: 4px; }
+.start-mode label:first-child { flex: .8; }
+.start-mode select { min-width: 0; width: 100%; font-weight: 500; padding: 7px 10px; }
 #modeNote { color: var(--muted); font-size: .9em; margin: 6px 0 16px; }
 .start-actions { display: grid; gap: 10px; }
 .start-actions button { justify-content: center; min-height: 42px; }

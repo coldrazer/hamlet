@@ -158,3 +158,71 @@ test('all-demo results have zero live spend and cache hits do not inflate reply 
   assert.equal(r.spendUsd, 0);
   assert.ok(r.simulatedSpendUsd > 0);
 });
+
+test('all 20 villagers use their assigned model when direct access is available', async () => {
+  const { models } = DEFAULT_CONFIG;
+  for (const [routing, expected] of [
+    ['auto', { auto: 20 }],
+    ['economy', { [models.economy]: 20 }],
+    ['mixed', { [models.economy]: 12, [models.glm]: 5, [models.deepseek]: 3 }],
+  ]) {
+    const { sim, requests } = game(() => ({}));
+    sim.settings.routing = routing;
+    sim.burst();
+    await tick();
+    const counts = {};
+    for (const r of requests) counts[r.model] = (counts[r.model] || 0) + 1;
+    assert.deepEqual(counts, expected);
+    assert.equal(sim.metrics.summary().liveReplies, 20);
+    assert.equal(sim.metrics.summary().fallbacks, 0);
+    const corwin = sim.routerLog.find(e => e.villager === 'corwin');
+    await sim.whatIf(corwin.id, 'strong');
+    assert.equal(requests.at(-1).model, 'auto');
+    await sim.whatIf(corwin.id, 'fast');
+    assert.equal(requests.at(-1).model, corwin.model);
+  }
+});
+
+test('a direct denial falls back to Auto, remains live, and expires after five minutes', async () => {
+  let now = 100;
+  const { sim, requests } = game(i => i === 1 ? { status: 403 } : {}, { now: () => now });
+  sim.settings.routing = 'mixed';
+  const ask = async id => {
+    sim.think(sim.byId[id], { intent: 'muse', forced: true });
+    await tick();
+  };
+  await ask('wren');
+  await ask('corwin');
+  await ask('mabel');
+  now += 300001;
+  await ask('liesel');
+  const { deepseek, glm } = DEFAULT_CONFIG.models;
+  assert.deepEqual(requests.map(r => r.model), [deepseek, 'auto', 'auto', glm, deepseek]);
+  assert.equal(sim.routerLog[0].fallbackFrom, deepseek);
+  assert.equal(sim.routerLog[1].source, 'live');
+  assert.equal(sim.metrics.summary().modelRetries, 2);
+  assert.equal(sim.metrics.summary().simulatedReplies, 0);
+});
+
+test('a missing direct model retries Auto only once even if Auto fails', async () => {
+  const { sim, requests } = game(i => ({ status: i === 1 ? 404 : 503 }));
+  sim.settings.routing = 'economy';
+  sim.think(sim.byId.garrick, { intent: 'small_talk', forced: true });
+  await tick();
+  assert.deepEqual(requests.map(r => r.model), [DEFAULT_CONFIG.models.economy, 'auto']);
+  assert.equal(sim.metrics.summary().simulatedReplies, 1);
+});
+
+test('a simultaneous mixed burst shares access checks but each villager gets a separate Auto call', async () => {
+  const { sim, requests } = game(i => i <= 3 ? { status: 403 } : {});
+  sim.settings.routing = 'mixed';
+  sim.burst();
+  await tick();
+  const direct = requests.filter(r => r.model !== 'auto');
+  assert.equal(direct.length, 3);
+  assert.equal(new Set(direct.map(r => r.model)).size, 3);
+  const auto = requests.filter(r => r.model === 'auto');
+  assert.equal(new Set(auto.map(r => r.messages[0].content)).size, 20);
+  assert.equal(sim.metrics.summary().modelRetries, 20);
+  assert.equal(sim.metrics.summary().liveReplies, 20);
+});

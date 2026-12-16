@@ -6,8 +6,10 @@ export const DEFAULT_CONFIG = {
     auto: 'auto',
     fast: 'accounts/fireworks/models/glm-5p3-flash',
     strong: 'accounts/fireworks/models/glm-5p3',
-    // If a call fails upstream, the server asks this model once instead and says so.
-    fallback: 'accounts/fireworks/models/glm-5p3-flash',
+    economy: 'accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b',
+    glm: 'accounts/fireworks/models/glm-5p3-flash',
+    deepseek: 'accounts/fireworks/models/deepseek-v4p1-flash-1214',
+    fallback: 'auto',
   },
   lanes: {
     // Reasoning and the final JSON share the completion budget.
@@ -35,7 +37,7 @@ export const DEMO_SEED = 1214;
 
 export const DEFAULT_SETTINGS = {
   provider: 'demo', // demo | live
-  routing: 'auto', // auto | two-lane | fast-only | strong-only
+  routing: 'auto', // auto | economy | mixed | two-lane | fast-only | strong-only
   effort: 'normal', // low | normal | high | max
   thinkRate: 'normal', // calm | normal | lively
   speed: 1,

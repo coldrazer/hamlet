@@ -170,14 +170,20 @@ function buildStart() {
   choose(list.find(e => e.id === state.errand));
   const sel = $('#startProvider');
   const live = state.live && sel.value !== 'demo';
-  sel.innerHTML = '<option value="demo">Demo · Simulated</option>' + (state.live ? '<option value="live">Live · Fireworks Nexus Auto</option>' : '');
+  sel.innerHTML = '<option value="demo">Demo</option>' + (state.live ? '<option value="live">Live</option>' : '');
   sel.value = live ? 'live' : 'demo';
+  const routing = $('#startRouting');
   const note = () => {
-    $('#modeNote').textContent = sel.value === 'live'
+    const description = {
+      auto: '',
+      economy: 'Nemotron for small talk. Auto for big decisions and fallback. ',
+      mixed: '12 Nemotron, 5 GLM, 3 DeepSeek. Auto for big decisions and fallback. ',
+    };
+    $('#modeNote').textContent = description[routing.value] + (sel.value === 'live'
       ? `$${state.serverCaps?.sessionUsd ?? 2} session limit. Replies switch to demo at the limit.`
-      : 'Villagers reply locally. No API calls or charges.';
+      : 'Villagers reply locally. No API calls or charges.');
   };
-  sel.onchange = note;
+  routing.onchange = sel.onchange = note;
   note();
   $('#startBtn').onclick = () => { state.daily = null; startGame(); };
   // Add-on 47: the same village for everyone today.
@@ -211,6 +217,7 @@ function buildStart() {
 function startGame() {
   const seed = parseInt($('#startSeed').value, 10) || DEMO_SEED;
   state.settings.provider = $('#startProvider').value;
+  state.settings.routing = $('#startRouting').value;
   state.settings.effort = $('#startEffort').value;
   if (state.serverCaps) state.settings.sessionCapUsd = state.serverCaps.sessionUsd;
   const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
@@ -250,7 +257,7 @@ function begin(sim, { loaded = false } = {}) {
     lastFallbackToast = sim.clock;
     toast(f.replacementReason
       ? `${f.name} used a simulated reply (${f.replacementReason}).`
-      : `${f.name} switched from ${f.from} to ${f.to} (${ms(f.ms)}).`, 'warn');
+      : `${f.name} used ${f.to} via fallback (${ms(f.ms)}).`, 'warn');
   });
   sim.on('burst', (b) => {
     const note = `${b.liveReplies}/${b.total} live replies · ${b.simulatedReplies} simulated · ${b.fallbacks} fallbacks`
@@ -1113,7 +1120,7 @@ function renderModels(sim) {
       <div><div class="k">Priciest per thought</div>${dear.map((v) => `<div>${esc(v.first)} <span class="muted">${usd(per(v))}</span></div>`).join('')}</div></div>` : '';
   $('#modelsBody').innerHTML = `
     <p class="small"><b>${s.liveReplies} live replies</b> · ${s.simulatedReplies} simulated · ${s.cached} cached</p>
-    ${s.fallbacks ? `<p class="small">${s.modelRetries} model switches · ${s.replacements} live responses replaced<br>${esc(reasonCounts(s.fallbackReasons))}</p>` : ''}
+    ${s.fallbacks ? `<p class="small">${s.modelRetries} routing fallbacks · ${s.replacements} live responses replaced<br>${esc(reasonCounts(s.fallbackReasons))}</p>` : ''}
     <div class="stats">
       <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
       <div class="stat"><div class="k">Spend${sim.metrics.hasLive() ? ' (live)' : ' (simulated)'}</div><div class="v">${usd(s.spend)}</div></div>
@@ -1132,13 +1139,13 @@ function renderModels(sim) {
   $('#modelsBody').querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => { state.selected = sim.byId[tr.dataset.id]; setTab('inspect'); });
 }
 
-function routingLabel(r) { return { auto: 'Nexus Auto', 'two-lane': 'two lanes', 'fast-only': 'fast only', 'strong-only': 'strong only' }[r] || r; }
+function routingLabel(r) { return { auto: 'Nexus Auto', economy: 'Economy', mixed: 'Mixed village', 'two-lane': 'two lanes', 'fast-only': 'fast only', 'strong-only': 'strong only' }[r] || r; }
 
 function renderRouter(sim) {
   const items = sim.routerLog.slice(-60).reverse().map((e) => {
     const verdict = `${e.score.toFixed(2)} ${e.score >= e.threshold ? '≥' : '<'} ${e.threshold.toFixed(2)}`;
     const after = e.done ? ` · ${esc(String(e.served || '').split('/').pop())} · ${ms(e.latencyMs)}${e.tps ? ' · ' + tps(e.tps) : ''} · ${usd(e.cost)}${e.liveRequest ? ' live request' : e.cached ? '' : ' simulated'}` : ' · thinking…';
-    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}${e.cached ? '<span class="tag">cache</span>' : ''}${e.replacementReason ? `<span class="tag bad">Simulated · ${esc(e.replacementReason)}</span>` : ''}${e.fallbackFrom ? `<span class="tag bad">fell back from ${esc(String(e.fallbackFrom).split('/').pop())}</span>` : ''}${e.done && !e.cached ? `<button class="wi" data-wi="${e.id}">What if?</button>` : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
+    return `<li><span class="at">${e.at}</span><b>${esc(e.name)}</b> ${INTENT_LABEL[e.intent] || e.intent} <span class="tag ${e.lane}">${e.lane}</span>${e.escalated ? '<span class="tag esc">escalated</span>' : ''}${e.escalatedTo ? '<span class="tag esc">asked for more</span>' : ''}${e.cached ? '<span class="tag">cache</span>' : ''}${e.replacementReason ? `<span class="tag bad">Simulated · ${esc(e.replacementReason)}</span>` : ''}${e.fallbackFrom ? `<span class="tag bad">Auto fallback · ${esc(String(e.fallbackFrom).split('/').pop())} · ${esc(e.fallbackReason || '')}</span>` : ''}${e.done && !e.cached ? `<button class="wi" data-wi="${e.id}">What if?</button>` : ''}<div class="parts">${verdict}${e.bump ? ` (budget +${e.bump})` : ''} · ${e.parts.map(([k, v]) => `${esc(k)} ${v > 0 ? '+' : ''}${v}`).join(', ')}${after}</div></li>`;
   });
   $('#tab-router').innerHTML = `<p class="small muted">Each thought gets an importance score. At effort ${sim.settings.effort} the bar is ${(0.78 - 0.5 * { low: 0.1, normal: 0.45, high: 0.75, max: 1 }[sim.settings.effort]).toFixed(2)}: below it goes fast, at or above goes strong. Fast replies that reach for a plot action get asked again on the strong lane. Tap What if? to hear the other lane answer the same moment.</p><ul class="log">${items.join('')}</ul>`;
   $('#tab-router').querySelectorAll('[data-wi]').forEach((b) => b.onclick = () => state.whatIf.open(+b.dataset.wi));
@@ -1198,7 +1205,7 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
     seg('announce', [['near', 'Lines near you'], ['talk', 'Only who you’re talking to'], ['off', 'Off']], tr('set.announce'), 'What a screen reader reads out as villagers speak. L reads where you are; H lists every key.') +
     (inGame ? head(tr('set.models')) +
     seg('provider', [['demo', 'Demo (simulated)'], ['live', 'Live Fireworks', !state.live]], 'Models', state.live ? 'Live calls go through the Hamlet server, which holds your key.' : 'Live needs the Hamlet server running with FIREWORKS_API_KEY.') +
-    seg('routing', [['auto', 'Nexus Auto'], ['two-lane', 'Two lanes'], ['fast-only', 'Fast only'], ['strong-only', 'Strong only']], 'Routing', 'Nexus Auto sends every call to model “auto” and shows which model served it.') +
+    seg('routing', [['auto', 'Nexus Auto'], ['economy', 'Economy'], ['mixed', 'Mixed village'], ['two-lane', 'Two lanes'], ['fast-only', 'Fast only'], ['strong-only', 'Strong only']], 'Routing', 'Economy requests Nemotron. Mixed village assigns 12 Nemotron, 5 GLM and 3 DeepSeek. Both use Nexus Auto for important decisions and unavailable models.') +
     seg('effort', [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['max', 'Max']], 'Effort', 'Higher effort lowers the bar for the strong lane. Nexus has no documented API field for effort yet, so Hamlet’s own router applies it.') +
     seg('thinkRate', [['calm', 'Calm'], ['normal', 'Normal'], ['lively', 'Lively']], 'How often villagers think') +
     seg('budgetPerHourUsd', [[1, '$1/h'], [3, '$3/h'], [10, '$10/h']], 'Budget per hour', 'Above budget, the router raises the bar so fewer thoughts go strong.') +

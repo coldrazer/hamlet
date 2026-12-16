@@ -41,6 +41,8 @@ Every thought gets an importance score from its intent (muse, small talk, gossip
 Routing modes in Settings:
 
 - **Nexus Auto** (default): every call goes to model `auto`; the served model comes back in the response and is shown in the panel. Hamlet's lane decides the token limit, temperature and prompt. The default completion budgets are 512 tokens for fast and 1,024 for strong. Reasoning and the final JSON share that allowance.
+- **Economy** requests Nemotron Lightning for routine thoughts.
+- **Mixed village** assigns DeepSeek V4.1 Flash 1214 to Wren, Liesel and Corwin, GLM 5.3 Flash to Garrick, Mabel, Aldous, Elric and Hester, and Nemotron Lightning to the other twelve villagers. Both new modes use Auto on the strong lane, including votes. Choose a mode on the opening screen or change it in Settings during play.
 - **Two lanes:** fast and strong models named in config.
 - **Fast only / Strong only:** for comparison.
 
@@ -78,7 +80,7 @@ The browser sends nothing to a static host or when it's offline.
 
 - **Speed meter.** Every reply shows output tokens per second (over the whole call, waiting included), per villager, per lane and per served model.
 - **Budget slider.** Drag the hourly budget in the Models tab and watch the router raise or lower the strong-lane bar as spend moves past it.
-- **Visible fallback.** If a model times out or returns a 5xx, the server asks the fallback model (`models.fallback`) once and says so. The switch shows as a toast, a red cross on the timeline and a tag in the Router tab. Demo mode simulates about 1 failure in 200 so you can see it (Settings, off switch).
+- **Visible fallback.** A direct model timeout, network failure, 5xx, 403 or 404 triggers one Nexus Auto fallback. The server remembers direct model denials for five minutes. Auto itself retries transient errors once. With an Auto-only key, both new modes can therefore run entirely on Auto. Check Router for the requested model and the model that replied. The switch shows as a toast, a red cross on the timeline and a tag in the Router tab. Demo mode simulates about 1 failure in 200 so you can see it (Settings, off switch).
 - **Reply sources.** Models and the Nexus report separate live replies, simulated replies and cache hits. A response that runs out of tokens before producing usable JSON still counts toward live spend. Its replacement is marked simulated, with the reason in Router. The JSON export reports estimated live cost in `spendUsd` and simulated cost in `simulatedSpendUsd`. In mixed sessions, model speed and cost comparisons use live calls only.
 - **Everyone think now.** One button asks all idle villagers at once and reports how long the whole village took against the time one-at-a-time would take. Up to 20 calls run in parallel (Settings). Replies aren't streamed yet.
 - **Small-talk cache.** A villager may reuse one of their own small-talk lines once a day with no model call; the saving shows in the Models tab.

@@ -51,11 +51,22 @@ export function route(req, settings, spend, config) {
   if (settings.routing === 'fast-only') { lane = 'fast'; reason = 'fast-only mode'; }
   if (settings.routing === 'strong-only') { lane = 'strong'; reason = 'strong-only mode'; }
   if (req.intent === 'vote' && settings.routing !== 'fast-only') { lane = 'strong'; reason = 'meeting vote'; }
-  const models = (config && config.models) || {};
-  let model;
-  if (settings.routing === 'two-lane') model = lane === 'strong' ? models.strong || 'auto' : models.fast;
-  else if (settings.routing === 'fast-only') model = models.fast;
-  else if (settings.routing === 'strong-only') model = models.strong || 'auto';
-  else model = models.auto || 'auto';
+  const model = modelFor(settings.routing, lane, req.villagerId, config?.models);
   return { lane, model, score: +score.toFixed(3), threshold: +threshold.toFixed(3), bump: +bump.toFixed(3), parts, reason, effort: settings.effort };
+}
+
+// Stable cast IDs keep assignments independent of the seed, edits and call order.
+const deepseek = new Set(['wren', 'liesel', 'corwin']);
+const glm = new Set(['garrick', 'mabel', 'aldous', 'elric', 'hester']);
+
+export function modelFor(routing, lane, villagerId, models = {}) {
+  const auto = models.auto || 'auto';
+  if (routing === 'two-lane' || routing === 'fast-only' || routing === 'strong-only') return models[lane] || auto;
+  if (lane === 'strong') return auto;
+  if (routing === 'mixed') {
+    if (deepseek.has(villagerId)) return models.deepseek || auto;
+    if (glm.has(villagerId)) return models.glm || auto;
+    return models.economy || auto;
+  }
+  return routing === 'economy' ? models.economy || auto : auto;
 }

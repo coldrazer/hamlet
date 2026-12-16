@@ -3,7 +3,7 @@
 import { makeRng, hashStr } from './rng.js';
 import { buildWorld, findPath, nearbyFree } from './world.js';
 import { CAST, PEDDLER, BONDS, GRUDGES, makeVillager, scheduledPlace } from './villagers.js';
-import { route } from './router.js';
+import { modelFor, route } from './router.js';
 import { chooseIntent, buildRequest, parseReply, needsEscalation, sanitizeAction, applyReply, topicOf, sentimentOf, EFFORT_HINT } from './mind.js';
 import { ERRANDS, errandOptions, demoVote, standing, normalizeVote } from './errands.js';
 import { DemoProvider } from './providers.js';
@@ -476,7 +476,7 @@ export class Sim {
     if (extra.burst) req.burst = extra.burst;
     if (this.settings.smallTalkCache && (req.intent === 'small_talk' || req.intent === 'muse') && !req.act && !req.involvesPlayer && !req.burst) {
       const mood = v.mood > 0.3 ? 'up' : v.mood < -0.3 ? 'down' : 'even';
-      req.cacheKey = `${this.settings.provider}|${v.id}|${req.intent}|${req.target || ''}|${mood}|${this.day()}`;
+      req.cacheKey = `${this.settings.provider}|${this.settings.routing}|${v.id}|${req.intent}|${req.target || ''}|${mood}|${this.day()}`;
       const hit = this.talkCache.get(req.cacheKey);
       if (hit && hit.uses < 1) { hit.uses++; return this.serveCached(v, req, hit); }
     }
@@ -538,6 +538,9 @@ export class Sim {
           }
           const res = this.demo.completeSync(req, r);
           res.replacementReason = reason;
+          res.latencyMs = err.latencyMs ?? res.latencyMs;
+          res.fallbackFrom = err.fallbackFrom;
+          res.fallbackReason = err.fallbackReason;
           this.finish(v, req, r, res, entry);
         });
     } else {
@@ -811,8 +814,7 @@ export class Sim {
     const req = { ...e.req, messages: e.req.messages.map((m) => ({ ...m })) };
     const hint = lane === 'strong' ? [EFFORT_HINT.fast, EFFORT_HINT.strong] : [EFFORT_HINT.strong, EFFORT_HINT.fast];
     req.messages[1].content = req.messages[1].content.replace(hint[0], hint[1]);
-    const models = this.config.models || {};
-    const model = this.settings.routing === 'auto' ? models.auto || 'auto' : models[lane] || 'auto';
+    const model = modelFor(this.settings.routing, lane, e.villager, this.config.models);
     const r = { lane, model, effort: lane === 'strong' && this.settings.effort === 'low' ? 'normal' : this.settings.effort, score: e.score, threshold: e.threshold, parts: e.parts };
     let res;
     try {

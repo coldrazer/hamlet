@@ -46,3 +46,14 @@ test('modes pick the right models', () => {
   assert.equal(route({ intent: 'muse' }, s('normal', 'strong-only'), null, DEFAULT_CONFIG).lane, 'strong');
   assert.equal(route({ intent: 'vote' }, s('low', 'auto'), null, DEFAULT_CONFIG).lane, 'strong');
 });
+
+test('Economy and Mixed village use Auto for high stakes and missing model configuration', () => {
+  for (const routing of ['economy', 'mixed']) {
+    for (const intent of ['plot', 'vote']) {
+      const decision = route({ intent, villagerId: 'corwin' }, s('normal', routing), null, DEFAULT_CONFIG);
+      assert.equal(decision.lane, 'strong');
+      assert.equal(decision.model, 'auto');
+    }
+    assert.equal(route({ intent: 'muse', villagerId: 'corwin' }, s('normal', routing), null, { models: {} }).model, 'auto');
+  }
+});

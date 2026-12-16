@@ -257,6 +257,9 @@ export class LiveProvider {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.code = data.code || res.status;
       err.retryAfterMs = data.retryAfterMs;
+      err.fallbackFrom = data.fallbackFrom;
+      err.fallbackReason = data.fallbackReason;
+      err.latencyMs = data.latencyMs ?? Date.now() - started;
       throw err;
     }
     return {

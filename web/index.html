@@ -99,10 +99,18 @@
     <h2 id="errandHeading" data-i18n="start.errand">Pick your errand</h2>
     <div id="errandCards" class="errands" role="group" aria-labelledby="errandHeading"></div>
     <p id="errandBlurb" aria-live="polite"></p>
-    <label class="start-mode">
-      <span data-i18n="start.models">Models</span>
-      <select id="startProvider" aria-describedby="modeNote"></select>
-    </label>
+    <div class="start-mode">
+      <label><span data-i18n="start.models">Models</span>
+        <select id="startProvider" aria-describedby="modeNote"></select>
+      </label>
+      <label>Routing
+        <select id="startRouting" aria-describedby="modeNote">
+          <option value="auto">Nexus Auto</option>
+          <option value="economy">Economy</option>
+          <option value="mixed">Mixed village</option>
+        </select>
+      </label>
+    </div>
     <p id="modeNote" aria-live="polite"></p>
     <div class="start-actions">
       <button id="startBtn" class="primary"><span data-i18n="start.enter">Enter the village</span><svg aria-hidden="true" width="24" height="18" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 9h21m-8-8 8 8-8 8"/></svg></button>

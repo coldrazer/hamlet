@@ -266,7 +266,7 @@ canvas.web-big { width: 100%; height: min(70vh, 640px); display: block; }
   #hud:not(.more) .meter.minor { display: none; }
   .hud-buttons button { padding: 4px 8px; }
   #layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
-  #panel { border-left: none; border-top: 1px solid var(--line); min-height: 0; max-height: 52vh; }
+  #panel { border-left: none; border-top: 1px solid var(--line); min-width: 0; min-height: 0; max-height: 52vh; }
   body.sheet #panel { height: 52vh; }
   body:not(.sheet) #panel .tab { display: none; }
   #tabs { flex-wrap: nowrap; scrollbar-width: none; }

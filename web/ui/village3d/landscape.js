@@ -14,7 +14,7 @@ import {
   tint,
 } from "./craft.js";
 import { makeRng } from "../../core/rng.js";
-import { BUILDINGS, PROPS, T, idx, riverX } from "../../core/world.js";
+import { BUILDINGS, PROPS, T, W, H, idx, riverX } from "../../core/world.js";
 import { barrel } from "./town.js";
 let R, pick, int, chance;
 const river = (z) => 36 + 1.32 * sin(z / 3.5) + 0.14 * sin(z * 1.83);
@@ -359,11 +359,13 @@ function plant(b, x, z, s, flower) {
 function foliage(world) {
   let b = new Craft(),
     g = new Craft();
-  for (let z = 0; z < 30; z++)
-    for (let x = 0; x < 48; x++) {
+  for (let z = 0; z < H; z++)
+    for (let x = 0; x < W; x++) {
       let t = world.sim.world.tiles[idx(x, z)];
       if (t === T.TREE) {
-        tree(b, x, 0, z, R(2.4, 4.53), chance(0.46));
+        // Keep low shrubs on blocked tiles, with tall trees only behind the village.
+        if ((z === 0 || (x > 29 && x < 35 && z < 7)) && chance(0.6))
+          tree(b, x, 0, z, R(2.4, 3.6), chance(0.46));
         for (let i = 0; i < 4; i++)
           b.rock(
             pick([0x749434, 0x59863f, 0x9daf39]),
@@ -412,9 +414,13 @@ function foliage(world) {
     for (let i = 0; i < 250; i++) {
       let x = R(-22, 70),
         z = R(-28, 56);
-      if ((x > -1 && x < 48 && z > -1 && z < 30) || Math.abs(x - river(z)) < 2)
+      if ((x > -3 && x < W + 3 && z > -1 && z < H) || Math.abs(x - river(z)) < 2)
         continue;
-      tree(forest, x, height(x, z) - 0.24, z, R(2.55, 6.6), chance(0.89));
+      // At the opening camera angle, each unit of height covers about 1.5 tiles.
+      // Account for the hillside too, so the southern forest stays below Cottage Lane.
+      const y = height(x, z) - 0.24, h = R(2.55, 6.6);
+      if (z >= H && z - 1.6 * (y + h) < H - 1) continue;
+      tree(forest, x, y, z, h, chance(0.89));
     }
     forest.mesh(world.scene, sector < 3);
   }

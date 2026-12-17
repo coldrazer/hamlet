@@ -171,7 +171,10 @@ test('all 20 villagers use their assigned model when direct access is available'
     sim.burst();
     await tick();
     const counts = {};
-    for (const r of requests) counts[r.model] = (counts[r.model] || 0) + 1;
+    for (const r of requests) {
+      counts[r.model] = (counts[r.model] || 0) + 1;
+      assert.equal(r.reasoning_effort, r.model === models.economy ? 'none' : undefined);
+    }
     assert.deepEqual(counts, expected);
     assert.equal(sim.metrics.summary().liveReplies, 20);
     assert.equal(sim.metrics.summary().fallbacks, 0);
@@ -210,6 +213,7 @@ test('a missing direct model retries Auto only once even if Auto fails', async (
   sim.think(sim.byId.garrick, { intent: 'small_talk', forced: true });
   await tick();
   assert.deepEqual(requests.map(r => r.model), [DEFAULT_CONFIG.models.economy, 'auto']);
+  assert.deepEqual(requests.map(r => r.reasoning_effort), ['none', undefined]);
   assert.equal(sim.metrics.summary().simulatedReplies, 1);
 });
 
@@ -225,4 +229,19 @@ test('a simultaneous mixed burst shares access checks but each villager gets a s
   assert.equal(new Set(auto.map(r => r.messages[0].content)).size, 20);
   assert.equal(sim.metrics.summary().modelRetries, 20);
   assert.equal(sim.metrics.summary().liveReplies, 20);
+});
+
+test('direct requests use the serverless key and Auto fallback uses the Nexus key', async () => {
+  const seen = [];
+  const proxy = createProxy({
+    config: DEFAULT_CONFIG, apiKey: 'nexus-test', env: { FIREWORKS_DIRECT_API_KEY: 'direct-test' },
+    fetchImpl: async (_, init) => {
+      seen.push([JSON.parse(init.body).model, init.headers.authorization]);
+      return { ok: seen.length > 1, status: seen.length === 1 ? 403 : 200, json: async () => ({}) };
+    },
+  });
+  const messages = [{ role: 'user', content: 'Hello' }];
+  await proxy.think({ model: DEFAULT_CONFIG.models.economy, messages });
+  await proxy.think({ model: 'auto', messages });
+  assert.deepEqual(seen, [[DEFAULT_CONFIG.models.economy, 'Bearer direct-test'], ['auto', 'Bearer nexus-test'], ['auto', 'Bearer nexus-test']]);
 });

@@ -32,7 +32,7 @@ npm run sim:report -- --errand watch --seed 1214   # headless session report
 
 Then open http://localhost:8787.
 
-For live mode, copy `.env.example` to `.env` and set `FIREWORKS_API_KEY`. The key stays on the server; the browser only talks to `/api/think`. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, if set, are passed to Nexus as bring-your-own-key headers.
+For live mode, copy `.env.example` to `.env` and set `FIREWORKS_API_KEY`. Optionally set `FIREWORKS_DIRECT_API_KEY` to a separate serverless key for named models. Auto and fallback requests use the original Nexus key. Both keys stay on the server; the browser only talks to `/api/think`. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, if set, are passed to Nexus as bring-your-own-key headers.
 
 ## How routing works
 

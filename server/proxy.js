@@ -90,9 +90,8 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       const payload = { model, messages: msgs, max_tokens: laneCfg.maxTokens, temperature: laneCfg.temperature };
       if (config.jsonMode) payload.response_format = { type: 'json_object' };
       if (config.sendReasoningEffort && body.effort) payload.reasoning_effort = { low: 'low', normal: 'medium', high: 'high', max: 'high' }[body.effort] || 'medium';
-      const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
-      if (env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = env.ANTHROPIC_API_KEY;
-      if (env.OPENAI_API_KEY) headers['x-openai-api-key'] = env.OPENAI_API_KEY;
+      const auto = config.models.auto || 'auto';
+      const isDirect = m => m !== auto && m !== 'auto';
 
       // One upstream call. On a timeout, network error or 5xx, ask the fallback model once.
       async function call(m) {
@@ -100,7 +99,20 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
         const timer = setTimeout(() => ac.abort(), config.timeoutMs);
         const t0 = now();
         try {
-          const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify({ ...payload, model: m }), signal: ac.signal });
+          // Choose credentials per attempt, including direct → Auto fallback.
+          const key = isDirect(m) && env.FIREWORKS_DIRECT_API_KEY || apiKey;
+          const headers = { 'content-type': 'application/json', authorization: `Bearer ${key}` };
+          if (!isDirect(m)) {
+            if (env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = env.ANTHROPIC_API_KEY;
+            if (env.OPENAI_API_KEY) headers['x-openai-api-key'] = env.OPENAI_API_KEY;
+          }
+          const body = { ...payload, model: m };
+          // Lightning can spend the entire small-talk budget on reasoning.
+          // Apply this per attempt so an Auto retry keeps its own defaults.
+          if (lane === 'fast' && m === 'accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b') {
+            body.reasoning_effort = 'none';
+          }
+          const r = await fetchImpl(config.endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) return { ok: false, retry: r.status >= 500, unavailable: r.status === 403 || r.status === 404, why: `Upstream ${r.status}`, ms: now() - t0 };
           return { ok: true, res: r, data: d, ms: now() - t0 };
@@ -111,8 +123,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
         }
       }
       const started = now();
-      const auto = config.models.auto || 'auto';
-      const direct = model !== auto && model !== 'auto';
+      const direct = isDirect(model);
       const fb = direct ? auto : config.models.fallback || auto;
       // Share only the access check, never a villager's prompt or answer.
       // A slow first reply must not serialize a whole burst on a supported model.

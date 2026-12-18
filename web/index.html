@@ -125,7 +125,7 @@
         <label><span data-i18n="start.seed">Seed</span> <input id="startSeed" type="number" value="1214" inputmode="numeric"></label>
         <label class="check"><input id="startCoop" type="checkbox"> <span data-i18n="start.coop">Two players on one keyboard</span></label>
       </div>
-      <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button></div>
+      <div class="row"><button id="castBtn">Edit the villagers</button><button id="scenarioBtn">Make your own errand</button><button id="accountBtn" hidden>Cloud saves</button></div>
       <div class="row"><input id="codeInput" placeholder="Village code, like HAM-XY-WN" autocomplete="off"><button id="codeBtn">Use code</button></div>
       <div class="row"><input id="saveCodeInput" placeholder="Save code, like oak-river-lamp-wren-42" autocomplete="off"><button id="saveCodeBtn">Load save</button></div>
       <p class="muted small" data-i18n="start.hint">Move with arrow keys or WASD, or tap where to walk. Press E or tap a villager to talk. Three in-game days, about 18 minutes. The village votes at the Day 3 meeting.</p>
@@ -140,13 +140,15 @@
     <p id="endReason"></p>
     <p id="endEnding" class="small"></p>
     <div id="endMapBox" class="end-map" hidden><h2 data-i18n="endmap.title">How the village voted</h2><canvas id="endMap" role="img"></canvas><div id="endMapLegend" class="small vote-legend"></div><p class="small muted" data-i18n="endmap.note">Each villager is shown at their workplace.</p></div>
-    <div class="row end-actions"><button id="againBtn" class="primary" data-i18n="end.again">Play again</button></div>
+    <p id="replayNote" class="small replay-note" hidden></p>
+    <div class="row end-actions"><button id="againBtn" class="primary" data-i18n="end.again">Play again</button><button id="replayLinkBtn" hidden>Share replay link</button></div>
     <div id="recap">
       <img id="recapImg" alt="Recap card for this game">
       <canvas id="recapCanvas" hidden></canvas>
       <div class="row"><button id="recapDownload">Download card</button><button id="recapShare">Share</button><button id="recapCopy">Copy summary</button></div>
     </div>
     <div id="dailyBox" hidden></div>
+    <div id="weeklyBox" hidden></div>
     <div id="endStats"></div>
     <p id="endCode" class="small"></p>
     <details class="end-report"><summary data-i18n="end.report">Nexus report</summary><div id="endReport"></div></details>

@@ -15,6 +15,11 @@ import { createSaveStore, CODE_RE } from './saves.js';
 import { createDailyBoard } from './daily.js';
 import { createAlerter } from './alerts.js';
 import { createFlagStore, cleanFlag } from './flags.js';
+import { createAccountStore } from './accounts.js';
+import { createWeeklyBoard } from './weekly.js';
+import { createPackStore } from './packs.js';
+import { ERRANDS } from '../web/core/errands.js';
+import { isoWeek } from '../web/core/weekly.js';
 import { utcDate } from '../web/core/daily.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -25,6 +30,7 @@ const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-r
 export function createApp({
   config, apiKey = '', env = {}, publicDemo = false, fetchImpl = fetch, now = () => Date.now(),
   logDir = null, dataDir = null, trustProxy = false, adminToken = '', echo = false, alertFetch = fetch,
+  packsDir = join(root, 'content', 'packs'),
 } = {}) {
   const log = createLog({ dir: logDir, now, echo });
   const alerts = createAlerter({ log, webhookUrl: env.ALERT_WEBHOOK_URL || '', fetchImpl: alertFetch, now });
@@ -44,6 +50,12 @@ export function createApp({
   const saves = createSaveStore({ dir: dataDir ? join(dataDir, 'saves') : null, now });
   const daily = createDailyBoard({ dir: dataDir ? join(dataDir, 'daily') : null, now });
   const flags = createFlagStore({ dir: dataDir ? join(dataDir, 'flags') : null, now });
+  // Production add-ons 6 to 9.
+  const accounts = createAccountStore({ dir: dataDir ? join(dataDir, 'accounts') : null, now });
+  const packs = createPackStore({ dir: packsDir, now, log });
+  const replays = createSaveStore({ dir: dataDir ? join(dataDir, 'replays') : null, now, maxSaves: 5000 });
+  const weekly = createWeeklyBoard({ dir: dataDir ? join(dataDir, 'weekly') : null, now, errands: () => new Set([...Object.keys(ERRANDS), 'custom', ...packs.errandKeys()]) });
+  packs.load().catch((e) => log.error('packs', e));
   // Visitor ids are a salted hash of the address. With DATA_DIR the salt is
   // kept, so per-visitor limits hold across a restart; it never leaves the box.
   const salt = (() => {
@@ -55,7 +67,7 @@ export function createApp({
   })();
   const adminHash = adminToken && adminToken.length >= 16 ? createHash('sha256').update(adminToken).digest() : null;
   const startedAt = now();
-  const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true, flags: true };
+  const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true, flags: true, accounts: true, weekly: true, replays: true, packs: true };
 
   function visitorOf(req) {
     const fwd = trustProxy ? String(req.headers['fly-client-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
@@ -144,6 +156,74 @@ export function createApp({
       await flags.add(f).catch((e) => log.error('flag', e));
       return send(res, 200, { ok: true });
     }
+    // Production add-on 9: content packs.
+    if (p === '/api/packs' && req.method === 'GET') {
+      if (!limiter.hit('packs:' + visitor, 120, 3600_000)) return send(res, 429, { error: 'Too many' });
+      return send(res, 200, { packs: await packs.list() });
+    }
+    // Production add-on 7: weekly boards by errand.
+    if (p === '/api/weekly' && req.method === 'GET') {
+      if (!limiter.hit('wget:' + visitor, 120, 3600_000)) return send(res, 429, { error: 'Too many' });
+      const week = url.searchParams.get('week') || isoWeek(now());
+      return send(res, 200, { week, errand: url.searchParams.get('errand') || '', ...(await weekly.top(week, String(url.searchParams.get('errand') || ''))) });
+    }
+    if (p === '/api/weekly' && req.method === 'POST') {
+      if (!limiter.hit('wpost:' + visitor, 20, 86_400_000)) return send(res, 429, { error: 'That’s enough scores for today' });
+      const r = await readJson(req, 1_000);
+      if (!r.body) return send(res, 400, { error: 'Bad score' });
+      const out = await weekly.submit(r.body, visitor).catch((e) => { log.error('weekly', e); return { ok: false, why: 'Couldn’t store the score' }; });
+      return send(res, out.ok ? 200 : 400, out.ok ? { ranks: out.ranks } : { error: out.why });
+    }
+    // Production add-on 8: a finished game kept under a code, opened as a replay.
+    if (p === '/api/replay' && req.method === 'POST') {
+      if (!limiter.hit('rsave:' + visitor, 10, 86_400_000)) return send(res, 429, { error: 'Too many replay links from here today' });
+      const r = await readJson(req, 2_100_000);
+      if (r.tooBig) return send(res, 413, { error: 'Game too large' });
+      if (!r.body?.save?.sim?.gameOver) return send(res, 400, { error: 'Only a finished game can be shared' });
+      const out = await replays.put(r.body.save).catch((e) => { log.error('replay', e); return { ok: false, why: 'Couldn’t store the replay' }; });
+      return send(res, out.ok ? 200 : 400, out.ok ? { code: out.code, expiresDays: out.expiresDays } : { error: out.why });
+    }
+    if (p.startsWith('/api/replay/') && req.method === 'GET') {
+      if (!limiter.hit('rload:' + visitor, 60, 3600_000)) return send(res, 429, { error: 'Too many tries' });
+      const code = decodeURIComponent(p.slice('/api/replay/'.length)).toLowerCase();
+      if (!CODE_RE.test(code)) return send(res, 400, { error: 'That doesn’t look like a replay link' });
+      const save = await replays.get(code);
+      return save ? send(res, 200, { save }) : send(res, 404, { error: 'No replay with that link (they last 30 days)' });
+    }
+    // Production add-on 6: optional accounts with cloud saves.
+    if (p === '/api/account' && req.method === 'POST') {
+      if (!limiter.hit('acct:' + visitor, 3, 86_400_000)) return send(res, 429, { error: 'Too many new accounts from here today' });
+      const out = await accounts.create();
+      return send(res, out.ok ? 200 : 503, out.ok ? { id: out.id, key: out.key } : { error: out.why });
+    }
+    if (p === '/api/account/link' && req.method === 'POST') {
+      if (!limiter.hit('link:' + visitor, 10, 3600_000)) return send(res, 429, { error: 'Too many tries' });
+      const r = await readJson(req, 200);
+      const out = await accounts.link(r.body?.code);
+      return send(res, out.ok ? 200 : 400, out.ok ? { id: out.id, key: out.key } : { error: out.why });
+    }
+    if (p === '/api/account' || p.startsWith('/api/account/')) {
+      if (!limiter.hit('acctuse:' + visitor, 120, 3600_000)) return send(res, 429, { error: 'Too many' });
+      const a = await accounts.auth(req.headers.authorization);
+      if (!a) return send(res, 401, { error: 'Not signed in on this device' });
+      if (p === '/api/account' && req.method === 'GET') return send(res, 200, accounts.view(a));
+      if (p === '/api/account' && req.method === 'DELETE') { await accounts.remove(a); return send(res, 200, { ok: true }); }
+      if (p === '/api/account/name' && req.method === 'POST') {
+        const r = await readJson(req, 300);
+        const out = await accounts.setName(a, r.body?.name);
+        return send(res, out.ok ? 200 : 400, out.ok ? { name: out.name } : { error: out.why });
+      }
+      if (p === '/api/account/pair' && req.method === 'POST') return send(res, 200, accounts.pairCode(a));
+      if (p === '/api/account/saves' && req.method === 'POST') {
+        const r = await readJson(req, 2_100_000);
+        if (r.tooBig) return send(res, 413, { error: 'Save too large' });
+        const out = await accounts.putSave(a, r.body?.save);
+        return send(res, out.ok ? 200 : 400, out.ok ? { kept: out.kept } : { error: out.why });
+      }
+      const m = p.match(/^\/api\/account\/saves\/(\d)$/);
+      if (m && req.method === 'GET') { const save = accounts.getSave(a, m[1]); return save ? send(res, 200, { save }) : send(res, 404, { error: 'No save in that slot' }); }
+      return send(res, 404, { error: 'Not found' });
+    }
     // Add-on 38: save codes.
     if (p === '/api/save' && req.method === 'POST') {
       if (!limiter.hit('save:' + visitor, 20, 86_400_000)) return send(res, 429, { error: 'Too many saves from here today' });
@@ -187,7 +267,7 @@ export function createApp({
           games: stats.inProgress(), alerts: alerts.recent(10), webhook: alerts.webhook,
           errors: log.recent('error', 30), feedback: log.recent('feedback', 30), guard: log.recent('guard', 10).length,
           flags: { total: flags.count(), byModel: flags.byModel(), recent: flags.recent(20).map(({ prompt, ...f }) => ({ ...f, hasPrompt: !!prompt })) },
-          saves: await saves.count(), upSeconds: Math.round((now() - startedAt) / 1000), memoryMb: Math.round(process.memoryUsage().rss / 1e6),
+          saves: await saves.count(), accounts: await accounts.count(), packs: { loaded: (await packs.list()).map((x) => ({ id: x.id, title: x.title, errands: x.errands.length })), errors: packs.errors() }, upSeconds: Math.round((now() - startedAt) / 1000), memoryMb: Math.round(process.memoryUsage().rss / 1e6),
         });
       }
       if (p === '/api/admin/flags' && req.method === 'GET') return send(res, 200, { flags: flags.recent(100) });
@@ -225,5 +305,5 @@ export function createApp({
   const spendTimer = spendFile ? setInterval(() => saveSpend().catch((e) => log.error('spend-save', e)), 30_000) : null;
   spendTimer?.unref?.();
   server.on('close', () => { clearInterval(pruneTimer); clearInterval(spendTimer); saveSpend().catch(() => {}); });
-  return { server, proxy, log, stats, saves, alerts, saveSpend, flags };
+  return { server, proxy, log, stats, saves, alerts, saveSpend, flags, accounts, weekly, packs, replays };
 }

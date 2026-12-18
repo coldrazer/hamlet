@@ -429,3 +429,7 @@ body.reduced .start-map { animation: none; }
 #endMap { display: block; width: 100%; aspect-ratio: 48 / 30; border-radius: 8px; border: 1px solid var(--line); }
 .vote-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
 .vote-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; border: 1px solid rgba(0,0,0,.4); vertical-align: -1px; }
+.replay-note { background: var(--panel2, rgba(0,0,0,.06)); padding: 6px 10px; border-radius: 6px; }
+.weekly-boards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 520px) { .weekly-boards { grid-template-columns: 1fr; } }
+.acct-saves li { margin: 4px 0; }

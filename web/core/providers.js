@@ -250,7 +250,7 @@ export class LiveProvider {
     const res = await this.fetch(this.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: this.sessionId, lane: route.lane, model: route.model, effort: route.effort, messages: req.messages }),
+      body: JSON.stringify({ sessionId: this.sessionId, lane: route.lane, model: route.model, effort: route.effort, messages: req.messages, ...(req.cacheKey ? { cacheable: true } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -274,8 +274,10 @@ export class LiveProvider {
       fallbackReason: data.fallbackReason || null,
       // Production add-on 1: the server hid a line that stepped out of the story.
       replacementReason: data.replacementReason || null,
-      cached: false,
-      serverCached: !!data.cached,
+      // Production add-on 4: a line from the server's shared small-talk cache
+      // counts like one from the game's own cache: no spend, original model kept.
+      cached: !!data.cached,
+      wouldCost: data.wouldCost,
       simulated: false,
     };
   }

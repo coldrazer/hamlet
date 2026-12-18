@@ -14,6 +14,7 @@ import { createStats, cleanEvent } from './stats.js';
 import { createSaveStore, CODE_RE } from './saves.js';
 import { createDailyBoard } from './daily.js';
 import { createAlerter } from './alerts.js';
+import { createFlagStore, cleanFlag } from './flags.js';
 import { utcDate } from '../web/core/daily.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -42,6 +43,7 @@ export function createApp({
   const stats = createStats({ now });
   const saves = createSaveStore({ dir: dataDir ? join(dataDir, 'saves') : null, now });
   const daily = createDailyBoard({ dir: dataDir ? join(dataDir, 'daily') : null, now });
+  const flags = createFlagStore({ dir: dataDir ? join(dataDir, 'flags') : null, now });
   // Visitor ids are a salted hash of the address. With DATA_DIR the salt is
   // kept, so per-visitor limits hold across a restart; it never leaves the box.
   const salt = (() => {
@@ -53,7 +55,7 @@ export function createApp({
   })();
   const adminHash = adminToken && adminToken.length >= 16 ? createHash('sha256').update(adminToken).digest() : null;
   const startedAt = now();
-  const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true };
+  const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true, flags: true };
 
   function visitorOf(req) {
     const fwd = trustProxy ? String(req.headers['fly-client-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
@@ -132,6 +134,16 @@ export function createApp({
       log.write('feedback', { text, rating, context: ctx, visitor });
       return send(res, 200, { ok: true });
     }
+    // Production add-on 10: flag a bad villager line with its model and prompt.
+    if (p === '/api/flag' && req.method === 'POST') {
+      if (!limiter.hit('flag:' + visitor, 20, 3600_000)) return send(res, 429, { error: 'That’s plenty of flags for one hour, thank you.' });
+      const r = await readJson(req, 48_000);
+      if (r.tooBig) return send(res, 413, { error: 'Too large' });
+      const f = cleanFlag(r.body);
+      if (!f) return send(res, 400, { error: 'Nothing to flag' });
+      await flags.add(f).catch((e) => log.error('flag', e));
+      return send(res, 200, { ok: true });
+    }
     // Add-on 38: save codes.
     if (p === '/api/save' && req.method === 'POST') {
       if (!limiter.hit('save:' + visitor, 20, 86_400_000)) return send(res, 429, { error: 'Too many saves from here today' });
@@ -174,9 +186,11 @@ export function createApp({
           spend: proxy.adminStats(), play: stats.summary(), logCounts: log.counts(),
           games: stats.inProgress(), alerts: alerts.recent(10), webhook: alerts.webhook,
           errors: log.recent('error', 30), feedback: log.recent('feedback', 30), guard: log.recent('guard', 10).length,
+          flags: { total: flags.count(), byModel: flags.byModel(), recent: flags.recent(20).map(({ prompt, ...f }) => ({ ...f, hasPrompt: !!prompt })) },
           saves: await saves.count(), upSeconds: Math.round((now() - startedAt) / 1000), memoryMb: Math.round(process.memoryUsage().rss / 1e6),
         });
       }
+      if (p === '/api/admin/flags' && req.method === 'GET') return send(res, 200, { flags: flags.recent(100) });
       if (p === '/api/admin/pause' && req.method === 'POST') {
         const r = await readJson(req, 200);
         const on = proxy.setPaused(!!r.body?.paused);
@@ -211,5 +225,5 @@ export function createApp({
   const spendTimer = spendFile ? setInterval(() => saveSpend().catch((e) => log.error('spend-save', e)), 30_000) : null;
   spendTimer?.unref?.();
   server.on('close', () => { clearInterval(pruneTimer); clearInterval(spendTimer); saveSpend().catch(() => {}); });
-  return { server, proxy, log, stats, saves, alerts, saveSpend };
+  return { server, proxy, log, stats, saves, alerts, saveSpend, flags };
 }

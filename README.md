@@ -69,6 +69,14 @@ npm run deploy         # the same checks, then `fly deploy` (Fly bills for this)
 
 The browser sends nothing to a static host or when it's offline.
 
+## Production add-ons
+
+Ten add-ons for running Hamlet for the public, beyond the 50 above. They build on the server pieces already here (the guard, per-visitor limits, the admin page, save codes and the daily board), use only the Node server and local files in `DATA_DIR`, and need no paid service.
+
+1. **Player text safety.** The browser already tidies what players type and screens what villagers say; now the server does both too, so a player who skips the game page and calls `/api/think` directly gets the same treatment. Slurs a player types are masked before any villager hears them. Orders to the model ("ignore your instructions", template tokens, "reveal your prompt") are cut from user messages; the game's own prompts never trip this (a test runs every errand to check). Replies have links, contact details and slurs masked, and a reply that steps out of character or repeats eight words of its own instructions is hidden, so the game swaps in a simulated line. On the public demo (`PUBLIC_DEMO=1`) the key only answers prompts for Hamlet's villagers, so the server can't be used as a free chatbot. All of it is pattern matching with no extra model call, so it costs nothing and adds no noticeable delay.
+2. **Spend guard per player.** On top of the per-visitor limits (calls a minute, $1.50 an hour, 4 new games an hour), each visitor now has a daily limit ($4 by default, `caps.visitorDailyUsd`). With `DATA_DIR` the spend ledger and the salt behind visitor ids are kept on disk, so restarting the server no longer resets the hourly cap or anyone's limits; only sums and times are stored. When the last hour's spend passes 80% of the hourly cap (`alertAt`), and again if the cap is hit, an alert goes to the log and the admin page, once an hour each. Set `ALERT_WEBHOOK_URL` on the server and the alert is also posted there as JSON (`{"text": ...}`), for an email or chat service you already use. Alerts carry no player details.
+3. **Admin page, more of it.** `/admin` now also shows games in progress (errand, day, demo or live, last heard from), live spend by game, latency by model (typical and slow, p50 and p95) with spend, spend by clock hour for the last day with the alert line marked, and what the safety checks caught and refused, next to the alerts.
+
 
 ## Features beyond the core game
 

@@ -46,6 +46,14 @@
       <div class="card"><h2>Endings and quits</h2><div id="endings"></div></div>
     </div>
     <div class="grid">
+      <div class="card"><h2>Games in progress</h2><div id="games" class="small"></div></div>
+      <div class="card"><h2>Latency by model</h2><div id="models" class="small"></div></div>
+    </div>
+    <div class="grid">
+      <div class="card"><h2>Spend by hour</h2><div id="hours" class="small"></div></div>
+      <div class="card"><h2>Safety and alerts</h2><div id="safety" class="small"></div></div>
+    </div>
+    <div class="grid">
       <div class="card"><h2>Feedback</h2><div id="feedback" class="small"></div></div>
       <div class="card"><h2>Errors</h2><div id="errors" class="small"></div></div>
     </div>
@@ -85,6 +93,21 @@
       <div class="small" style="margin-top:6px">Errands:</div>${table(p.errands, 'none yet')}`;
     $('#endings').innerHTML = `<div class="small">Endings</div>${table(p.endings, 'none yet')}<div class="small" style="margin-top:8px">Where players left</div>${table(p.quitsAt, 'nobody has left early')}`;
     $('#feedback').innerHTML = d.feedback.length ? d.feedback.map((f) => `<div style="margin-bottom:8px"><b>${esc(f.rating || 'note')}</b> <span class="muted">${esc(f.t.slice(5, 16).replace('T', ' '))}${f.context ? ` · Day ${esc(f.context.day)} · ${esc(f.context.errand)} · ${esc(f.context.mode)}` : ''}</span><pre>${esc(f.text)}</pre></div>`).join('') : '<div class="muted">None yet.</div>';
+    // Production add-on 3.
+    const g = d.games || [];
+    $('#games').innerHTML = `<div class="big">${g.length}</div><div class="muted">games heard from in the last 30 min (${s.activeSessions} with live calls)</div>` +
+      (g.length ? `<table style="margin-top:6px"><tr><th>Game</th><th>Errand</th><th>Day</th><th>Mode</th><th>Last heard</th></tr>${g.map((x) => `<tr><td>${esc(x.game)}</td><td>${esc(x.errand)}</td><td>${esc(x.day)}</td><td>${esc(x.mode)}</td><td>${x.minutesAgo ? esc(x.minutesAgo) + ' min ago' : 'now'}</td></tr>`).join('')}</table>` : '') +
+      ((s.liveGames || []).length ? `<div style="margin-top:6px">Live spend by game:</div><table>${s.liveGames.map((x) => `<tr><td>game ${esc(x.id)}</td><td>${usd(x.spend)}</td><td>${x.callsLastMin} calls/min</td></tr>`).join('')}</table>` : '');
+    const m = s.models || [];
+    $('#models').innerHTML = m.length ? `<table><tr><th>Model</th><th>Calls</th><th>Typical</th><th>Slow (p95)</th><th>Spend</th></tr>${m.map((x) => `<tr><td>${esc(x.model)}</td><td>${x.calls}</td><td>${x.p50} ms</td><td>${x.p95} ms</td><td>${usd(x.spend)}</td></tr>`).join('')}</table>` : '<div class="muted">No live calls yet.</div>';
+    const h = s.hours || [];
+    const top = Math.max(0.001, ...h.map((x) => x.usd));
+    $('#hours').innerHTML = h.length ? `<table>${h.slice().reverse().map((x) => `<tr><td style="white-space:nowrap">${esc(x.hour.slice(5).replace('T', ' '))}:00 UTC</td><td style="width:55%"><div class="bar ${x.usd > s.caps.hourlyUsd * (s.alertAt || 0.8) ? 'hot' : ''}"><i style="width:${Math.round((x.usd / top) * 100)}%"></i></div></td><td>${usd(x.usd)}</td><td class="muted">${x.calls}</td></tr>`).join('')}</table>` : '<div class="muted">No spend yet.</div>';
+    const sf = s.safety || { input: 0, output: 0, dropped: 0, reasons: {} };
+    $('#safety').innerHTML = `<table><tr><td>Player messages tidied</td><td>${sf.input}</td></tr><tr><td>Villager lines screened</td><td>${sf.output}</td></tr><tr><td>Lines hidden</td><td>${sf.dropped}</td></tr><tr><td>Off-topic calls refused</td><td>${(s.rejected || {}).scope || 0}</td></tr></table>` +
+      `<div style="margin-top:6px">Why:</div>${table(sf.reasons, 'nothing caught yet')}` +
+      `<div style="margin-top:8px">Alerts at ${Math.round((s.alertAt || 0.8) * 100)}% of the hourly cap${d.webhook ? ', also sent to your webhook' : ' (no webhook set)'}:</div>` +
+      ((d.alerts || []).length ? d.alerts.map((a) => `<div><span class="muted">${esc(a.t.slice(5, 16).replace('T', ' '))}</span> ${esc(a.text)}</div>`).join('') : '<div class="muted">None.</div>');
     $('#errors').innerHTML = d.errors.length ? d.errors.map((e) => `<div style="margin-bottom:8px"><b>${esc(e.where)}</b> <span class="muted">${esc(e.t.slice(5, 19).replace('T', ' '))}</span><pre>${esc(e.message)}${e.stack ? '\n' + esc(e.stack.split('\n').slice(0, 3).join('\n')) : ''}</pre></div>`).join('') : '<div class="muted">None.</div>';
   }
   async function refresh() {

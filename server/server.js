@@ -5,6 +5,7 @@
 //   ADMIN_TOKEN=...   turns on /admin (16+ characters; keep it in .env)
 //   TRUST_PROXY=1     behind a host's proxy: read the visitor from its header
 //   LOG_DIR, DATA_DIR where logs and save codes go (default ./logs, ./data)
+//   ALERT_WEBHOOK_URL optional: spend alerts are also posted here as JSON
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

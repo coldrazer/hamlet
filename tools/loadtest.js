@@ -30,7 +30,7 @@ export async function loadTest({ players, seconds, rate, hourly, quiet = false }
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   // About the size of a real villager prompt.
-  const msgs = [{ role: 'system', content: 'You are a villager. '.repeat(30) }, { role: 'user', content: 'Time, place, mood, nearby, memories, news and the task. '.repeat(40) }];
+  const msgs = [{ role: 'system', content: 'You are a villager of Hamlet. '.repeat(30) }, { role: 'user', content: 'Time, place, mood, nearby, memories, news and the task. '.repeat(40) }];
   const lat = [];
   const codes = {};
   let sent = 0, serverErrors = 0;

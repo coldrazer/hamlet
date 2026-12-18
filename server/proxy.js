@@ -2,8 +2,9 @@
 // call rate and spend caps; never returns the key or upstream headers.
 import { costOf } from '../web/core/prices.js';
 import { CONTROL_TOKENS } from '../web/core/guard.js';
+import { screenInput, screenOutput, isHamletPrompt } from './safety.js';
 
-export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now = () => Date.now(), publicDemo = false }) {
+export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now = () => Date.now(), publicDemo = false, onAlert = () => {} }) {
   const caps = config.caps;
   const sessionCap = publicDemo ? caps.publicSessionUsd : caps.sessionUsd;
   const sessions = new Map(); // id -> { spend, calls: [t] }
@@ -20,7 +21,13 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
   // a call rate, an hourly spend and a limit on fresh game ids.
   const visitors = new Map(); // visitor -> { calls: [t], spend: [{t, cost}], sessions: Map(id -> t) }
   let paused = false; // add-on 34: the admin's kill switch
-  const totals = { calls: 0, ok: 0, spendUsd: 0, msSum: 0, fallbacks: 0, rejected: {} };
+  const totals = { calls: 0, ok: 0, spendUsd: 0, msSum: 0, fallbacks: 0, rejected: {}, safety: { input: 0, output: 0, dropped: 0, reasons: {} } };
+  // Production add-on 3: latency and spend by model, and spend by clock hour.
+  const byModel = new Map(); // served model -> { calls, spend, ms: [] }
+  const buckets = new Map(); // 'YYYY-MM-DDTHH' -> { usd, calls }
+  // Production add-on 2: warn the host before the hourly cap is hit.
+  const alertAt = Math.min(1, Math.max(0.1, +(config.alertAt ?? 0.8)));
+  const countSafety = (where, reasons) => { totals.safety[where]++; for (const r of reasons) totals.safety.reasons[r] = (totals.safety.reasons[r] || 0) + 1; };
   const reject = (code, status, body) => { totals.rejected[code] = (totals.rejected[code] || 0) + 1; return { status, body: { ...body, code } }; };
   function visitorState(v) {
     if (!visitors.has(v)) visitors.set(v, { calls: [], spend: [], sessions: new Map(), pending: 0 });
@@ -53,6 +60,11 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     }
     // Add-on 31, server side: chat-template control tokens never reach a model.
     if (msgs.some((m) => CONTROL_TOKENS.test(m.content))) return reject('guard', 400, { error: 'Message refused' });
+    // Production add-on 1: on the public demo the key only answers villagers.
+    if (publicDemo && !isHamletPrompt(msgs)) return reject('scope', 400, { error: 'Only Hamlet’s villagers answer here' });
+    const screened = screenInput(msgs);
+    if (screened.reasons.length) countSafety('input', screened.reasons);
+    const system = msgs.find((m) => m.role === 'system')?.content || '';
     const s = state(id);
     minute = minute.filter((x) => t - x < 60_000);
     s.calls = s.calls.filter((x) => t - x < 60_000);
@@ -64,6 +76,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     const vs = visitorState(visitor);
     if (publicDemo) {
       vs.calls = vs.calls.filter((x) => t - x < 60_000);
+      vs.day = (vs.day || []).filter((x) => t - x.t < 86_400_000);
       vs.spend = vs.spend.filter((x) => t - x.t < 3600_000);
       for (const [sid, at] of vs.sessions) if (t - at > 3600_000) vs.sessions.delete(sid);
       if (!vs.sessions.has(id) && vs.sessions.size >= (caps.visitorGamesPerHour ?? 4)) return reject('visitor', 429, { error: 'Too many new games from here this hour' });
@@ -72,8 +85,12 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     const laneCfg = config.lanes[lane];
     const est = Math.max(costOf(config.models?.strong || model, { prompt_tokens: Math.ceil(msgs.reduce((a, m) => a + m.content.length, 0) / 3), completion_tokens: laneCfg.maxTokens }), 0.0005);
     if (publicDemo && vs.spend.reduce((a, x) => a + x.cost, 0) + vs.pending + est > (caps.visitorHourlyUsd ?? 1.5)) return reject('cap', 429, { error: 'Spend cap reached for this visitor', spend: spendStatus(id) });
+    // Production add-on 2: a daily limit per visitor too, so one person can't
+    // come back every hour and take the whole day's budget.
+    if (publicDemo && vs.day.reduce((a, x) => a + x.cost, 0) + vs.pending + est > (caps.visitorDailyUsd ?? 4)) return reject('cap', 429, { error: 'Daily spend limit reached for this visitor', spend: spendStatus(id) });
     const sp = spendStatus(id);
-    if (sp.session + s.pending + est > sessionCap || sp.hour + pendingAll + est > caps.hourlyUsd) return reject('cap', 429, { error: 'Spend cap reached', spend: sp });
+    if (sp.hour + pendingAll + est > caps.hourlyUsd) { onAlert({ kind: 'capHit', hourUsd: sp.hour, capUsd: caps.hourlyUsd }); return reject('cap', 429, { error: 'Spend cap reached', spend: sp }); }
+    if (sp.session + s.pending + est > sessionCap) return reject('cap', 429, { error: 'Spend cap reached', spend: sp });
     minute.push(t);
     s.calls.push(t);
     vs.calls.push(t);
@@ -87,7 +104,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     }
 
     async function upstream() {
-      const payload = { model, messages: msgs, max_tokens: laneCfg.maxTokens, temperature: laneCfg.temperature };
+      const payload = { model, messages: screened.messages, max_tokens: laneCfg.maxTokens, temperature: laneCfg.temperature };
       if (config.jsonMode) payload.response_format = { type: 'json_object' };
       if (config.sendReasoningEffort && body.effort) payload.reasoning_effort = { low: 'low', normal: 'medium', high: 'high', max: 'high' }[body.effort] || 'medium';
       const auto = config.models.auto || 'auto';
@@ -154,7 +171,11 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       if (!out.ok) return reject('upstream', 502, { fallbackFrom, fallbackReason, latencyMs: now() - started, error: fallbackFrom ? `${fallbackReason}; fallback also failed: ${out.why}` : out.why });
       const { res, data } = out;
       const latencyMs = now() - started;
-      const text = data?.choices?.[0]?.message?.content ?? '';
+      const raw = data?.choices?.[0]?.message?.content ?? '';
+      // Production add-on 1: the reply is screened here as well as in the browser.
+      const out1 = screenOutput(raw, system);
+      if (out1.reasons.length) { countSafety('output', out1.reasons); if (out1.drop) totals.safety.dropped++; }
+      const text = out1.text;
       const finishReason = data?.choices?.[0]?.finish_reason ?? null;
       const servedModel = data?.model || res.headers?.get?.('llm_provider-x-firerouter-served-model') || (fallbackFrom ? fb : model);
       const u = data?.usage || {};
@@ -163,9 +184,54 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       s.spend += cost;
       hourly.push({ t: now(), cost });
       vs.spend.push({ t: now(), cost });
+      (vs.day ||= []).push({ t: now(), cost });
       totals.ok++; totals.spendUsd += cost; totals.msSum += latencyMs; if (fallbackFrom) totals.fallbacks++;
-      return { status: 200, body: { text, finishReason, servedModel, latencyMs, usage, costUsd: cost, spend: spendStatus(id), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
+      noteModel(servedModel, latencyMs, cost);
+      const after = spendStatus(id);
+      if (after.hour >= alertAt * caps.hourlyUsd) onAlert({ kind: 'hourly', hourUsd: after.hour, capUsd: caps.hourlyUsd, at: alertAt });
+      return { status: 200, body: { text, finishReason, servedModel, latencyMs, usage, costUsd: cost, spend: after, ...(out1.drop ? { replacementReason: 'reply filter' } : {}), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
     }
+  }
+
+  function noteModel(m, ms, cost) {
+    const k = String(m || 'unknown').replace(/^accounts\/fireworks\/models\//, '');
+    const x = byModel.get(k) || { calls: 0, spend: 0, ms: [] };
+    x.calls++; x.spend += cost; x.ms.push(ms); if (x.ms.length > 500) x.ms.shift();
+    byModel.set(k, x);
+    const hk = new Date(now()).toISOString().slice(0, 13);
+    const b = buckets.get(hk) || { usd: 0, calls: 0 };
+    b.usd += cost; b.calls++;
+    buckets.set(hk, b);
+    while (buckets.size > 48) buckets.delete(buckets.keys().next().value);
+  }
+  const pct = (arr, p) => { if (!arr.length) return 0; const a = [...arr].sort((x, y) => x - y); return Math.round(a[Math.min(a.length - 1, Math.floor(p * a.length))]); };
+
+  // Production add-on 2: the spend ledger survives a restart, so restarting
+  // the server never resets the hourly cap. Only sums and times are kept.
+  function exportState() {
+    const t = now();
+    return {
+      v: 1, savedAt: t,
+      hourly: hourly.filter((h) => t - h.t < 3600_000),
+      sessions: [...sessions.entries()].filter(([, x]) => x.spend > 0).slice(-2000).map(([k, x]) => [k, +x.spend.toFixed(6)]),
+      visitors: [...visitors.entries()].map(([k, x]) => [k, (x.day || []).filter((d) => t - d.t < 86_400_000)]).filter(([, d]) => d.length).slice(-5000),
+      buckets: [...buckets.entries()],
+      totals: { calls: totals.calls, ok: totals.ok, spendUsd: totals.spendUsd },
+    };
+  }
+  function importState(st) {
+    if (!st || st.v !== 1) return false;
+    const t = now();
+    hourly = (st.hourly || []).filter((h) => Number.isFinite(h.t) && Number.isFinite(h.cost) && t - h.t < 3600_000);
+    for (const [k, spend] of st.sessions || []) if (Number.isFinite(spend)) state(String(k)).spend = spend;
+    for (const [k, day] of st.visitors || []) {
+      const vs = visitorState(String(k));
+      vs.day = (day || []).filter((d) => Number.isFinite(d.t) && Number.isFinite(d.cost) && t - d.t < 86_400_000);
+      vs.spend = vs.day.filter((d) => t - d.t < 3600_000);
+    }
+    for (const [k, b] of st.buckets || []) if (b && Number.isFinite(b.usd)) buckets.set(String(k), { usd: b.usd, calls: +b.calls || 0 });
+    if (st.totals) { totals.spendUsd += +st.totals.spendUsd || 0; }
+    return true;
   }
 
   // For the admin page (add-on 34).
@@ -177,14 +243,20 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
     const top = [...sessions.entries()].sort((a, b) => b[1].spend - a[1].spend).slice(0, 8).map(([id, x]) => ({ id: id.slice(0, 6) + '…', spend: +x.spend.toFixed(4) }));
     return {
       live: !!apiKey, paused, publicDemo,
-      caps: { sessionUsd: sessionCap, hourlyUsd: caps.hourlyUsd, visitorHourlyUsd: caps.visitorHourlyUsd ?? 1.5, visitorCallsPerMinute: caps.visitorCallsPerMinute ?? 90, callsPerMinute: caps.callsPerMinute },
+      caps: { sessionUsd: sessionCap, hourlyUsd: caps.hourlyUsd, visitorHourlyUsd: caps.visitorHourlyUsd ?? 1.5, visitorCallsPerMinute: caps.visitorCallsPerMinute ?? 90, visitorDailyUsd: caps.visitorDailyUsd ?? 4, callsPerMinute: caps.callsPerMinute },
       lastHourUsd: +hourly.reduce((a, h) => a + h.cost, 0).toFixed(4),
       totalUsd: +totals.spendUsd.toFixed(4),
       calls: totals.calls, ok: totals.ok, fallbacks: totals.fallbacks, rejected: { ...totals.rejected },
       avgMs: totals.ok ? Math.round(totals.msSum / totals.ok) : 0,
       sessions: sessions.size, activeSessions, visitors: visitors.size, activeVisitors, topSessions: top,
+      // Production add-ons 1 to 3.
+      safety: { ...totals.safety, reasons: { ...totals.safety.reasons } },
+      alertAt,
+      models: [...byModel.entries()].map(([model, x]) => ({ model, calls: x.calls, spend: +x.spend.toFixed(4), p50: pct(x.ms, 0.5), p95: pct(x.ms, 0.95) })).sort((a, b) => b.calls - a.calls),
+      hours: [...buckets.entries()].slice(-24).map(([hour, b]) => ({ hour, usd: +b.usd.toFixed(4), calls: b.calls })),
+      liveGames: [...sessions.entries()].filter(([, x]) => x.calls.some((c) => t - c < 600_000)).map(([id, x]) => ({ id: id.slice(0, 6) + '…', spend: +x.spend.toFixed(4), callsLastMin: x.calls.filter((c) => t - c < 60_000).length })).slice(0, 30),
     };
   }
 
-  return { think, spendStatus, adminStats, setPaused: (on) => { paused = !!on; return paused; }, isPaused: () => paused };
+  return { think, spendStatus, adminStats, exportState, importState, setPaused: (on) => { paused = !!on; return paused; }, isPaused: () => paused };
 }

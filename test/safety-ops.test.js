@@ -16,7 +16,7 @@ import { runHeadless } from '../tools/headless.js';
 import { buildRequest } from '../web/core/mind.js';
 import { loadTest } from '../tools/loadtest.js';
 
-const msgs = [{ role: 'system', content: 'x' }, { role: 'user', content: 'y' }];
+const msgs = [{ role: 'system', content: 'You are Mabel, the miller of Hamlet.' }, { role: 'user', content: 'y' }];
 const okFetch = (usage = { prompt_tokens: 100, completion_tokens: 20 }) => async () => ({ ok: true, status: 200, headers: new Map(), json: async () => ({ model: 'glm-5p3-flash', usage, choices: [{ message: { content: '{"say":"hi","action":"none"}' } }] }) });
 const ADMIN = 'a-long-admin-token-for-tests';
 

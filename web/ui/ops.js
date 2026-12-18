@@ -2,6 +2,7 @@
 // the feedback box and save codes. Each needs the Hamlet server; on a static
 // host (or offline) they stay quiet, and feedback falls back to copying.
 import { store } from './village.js';
+import { FLAG_CHOICES, flagPayload, flagText } from '../core/flagline.js';
 
 export function createOps({ state, $, esc, toast }) {
   const has = (f) => !!state.features?.[f];
@@ -71,6 +72,45 @@ export function createOps({ state, $, esc, toast }) {
     setTimeout(() => $('#fbText')?.focus(), 0);
   }
 
+  // ---------- production add-on 10: flag one villager line ----------
+  function openFlag(entryId) {
+    const sim = state.sim;
+    const entry = sim?.routerLog.find((e) => e.id === entryId);
+    if (!entry?.say) return toast('That line is no longer in the log.', 'warn');
+    const box = $('#editor');
+    let reason = null;
+    const hasPrompt = Array.isArray(entry.req?.messages);
+    $('#editorTitle').textContent = `Flag ${entry.name}’s line`;
+    $('#editorBody').innerHTML = `
+      <blockquote class="flag-line">“${esc(entry.say)}”</blockquote>
+      <div class="small muted">${esc(String(entry.served || entry.source || '').split('/').pop())} · ${esc(entry.lane)} lane${entry.latencyMs != null ? ` · ${Math.round(entry.latencyMs)} ms` : ''}</div>
+      <div class="row fb-rate">${FLAG_CHOICES.map(([k, l]) => `<button data-fr="${k}">${l}</button>`).join('')}</div>
+      <label class="ed-form"><textarea id="flagNote" rows="3" maxlength="500" placeholder="Anything else? (optional)"></textarea></label>
+      ${hasPrompt ? '<label class="small"><input type="checkbox" id="flagPrompt" checked> Include the prompt this line answered (it can hold what you said to this villager)</label>' : ''}
+      <div class="small muted">${has('flags') ? 'Goes to whoever runs this Hamlet server, with the model that wrote it.' : 'This copy of Hamlet has no server, so the button copies the flag instead.'}</div>`;
+    $('#editorActions').innerHTML = `<button id="flagSend" class="primary">${has('flags') ? 'Send flag' : 'Copy flag'}</button>`;
+    box.querySelectorAll('[data-fr]').forEach((b) => b.onclick = () => { reason = b.dataset.fr; box.querySelectorAll('[data-fr]').forEach((x) => x.classList.toggle('on', x === b)); });
+    $('#flagSend').onclick = async () => {
+      if (!reason) return toast('Pick what’s wrong with it first.', 'warn');
+      const p = flagPayload(sim, entry, { reason, note: $('#flagNote').value.trim(), includePrompt: !!$('#flagPrompt')?.checked });
+      if (!has('flags')) {
+        try { await navigator.clipboard.writeText(flagText(p)); toast('Copied. Paste it wherever you share feedback.'); } catch { toast(flagText(p)); }
+        box.hidden = true;
+        return;
+      }
+      try {
+        const r = await post('api/flag', p);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return toast(d.error || 'That didn’t send. Try again in a bit.', 'warn');
+        entry.flagged = true;
+        toast('Thanks. That line has been flagged.');
+        box.hidden = true;
+      } catch { toast('That didn’t send. You may be offline.', 'warn'); }
+    };
+    $('#editorClose').onclick = () => { box.hidden = true; };
+    box.hidden = false;
+  }
+
   // ---------- add-on 38: save codes ----------
   async function saveToCode() {
     const sim = state.sim;
@@ -103,5 +143,5 @@ export function createOps({ state, $, esc, toast }) {
     } catch { toast('Couldn’t reach the server.', 'warn'); return null; }
   }
 
-  return { event, openFeedback, saveToCode, loadFromCode, reportError, statsOn };
+  return { event, openFeedback, openFlag, saveToCode, loadFromCode, reportError, statsOn };
 }

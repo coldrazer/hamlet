@@ -143,3 +143,85 @@ test('P5: the page wires recovery to refreshes, hidden tabs and the Continue but
   const src = readFileSync(new URL('../web/main.js', import.meta.url), 'utf8');
   for (const s of ["addEventListener('pagehide', () => state.recovery.flush())", "visibilityState === 'hidden'", 'pickResume(store)', 'if (pick.sessionId) state.sessionId = pick.sessionId', 'state.recovery?.clear()']) assert.ok(src.includes(s), s);
 });
+
+// ---------- 10: flag a bad villager line ----------
+import { flagPayload, flagText } from '../web/core/flagline.js';
+import { cleanFlag, createFlagStore } from '../server/flags.js';
+import { createApp } from '../server/app.js';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+async function flaggedLine() {
+  const { fetchImpl } = counting('{"say":"Bah, the mill wheel sings backwards today.","action":"none"}');
+  const proxy = createProxy({ config: DEFAULT_CONFIG, apiKey: 'k', fetchImpl });
+  const provider = new LiveProvider({ sessionId: 'f', fetchImpl: async (_, init) => { const { status, body } = await proxy.think(JSON.parse(init.body)); return { ok: status === 200, status, json: async () => body }; } });
+  const sim = new Sim({ seed: 21, provider, settings: { provider: 'live', smallTalkCache: false } });
+  sim.gameId = 'flaggame1';
+  sim.think(sim.byId.mabel, { intent: 'small_talk', target: 'corwin' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  return { sim, entry: sim.routerLog.at(-1) };
+}
+
+test('P10: a flag carries the line, the model that wrote it, the lane, timing and the prompt', async () => {
+  const { sim, entry } = await flaggedLine();
+  const p = flagPayload(sim, entry, { reason: 'nonsense', note: 'odd' });
+  assert.equal(p.line, 'Bah, the mill wheel sings backwards today.');
+  assert.equal(p.servedModel, 'glm-5p3-flash');
+  assert.equal(p.lane, 'fast');
+  assert.equal(p.source, 'live');
+  assert.equal(p.villager, 'Mabel');
+  assert.equal(p.game, 'flaggame1');
+  assert.ok(p.latencyMs != null && p.costUsd > 0);
+  assert.equal(p.prompt[0].role, 'system');
+  assert.match(p.prompt[0].content, /Hamlet/);
+  assert.equal(flagPayload(sim, entry, { reason: 'rude', includePrompt: false }).prompt, null, 'the prompt stays home when unticked');
+  assert.match(flagText(p), /glm-5p3-flash/);
+  assert.equal(flagPayload(sim, { done: false }), null);
+});
+
+test('P10: the server cleans a flag, masks links in the note, and keeps flags in their own daily file', async () => {
+  const f = cleanFlag({ line: 'x'.repeat(900), reason: 'hack', note: 'see https://evil.example now', lane: 'weird', latencyMs: -3, prompt: [{ role: 'tool', content: 'no' }, { role: 'system', content: 'You are Mabel of Hamlet.' }] });
+  assert.equal(f.line.length, 400);
+  assert.equal(f.reason, 'other');
+  assert.ok(!f.note.includes('evil.example'));
+  assert.equal(f.lane, 'fast');
+  assert.equal(f.latencyMs, null);
+  assert.deepEqual(f.prompt, [{ role: 'system', content: 'You are Mabel of Hamlet.' }]);
+  assert.equal(cleanFlag({ line: '   ' }), null);
+  const dir = mkdtempSync(join(tmpdir(), 'hamlet-flags-'));
+  const fs = createFlagStore({ dir, now: () => Date.UTC(2026, 11, 19, 3) });
+  await fs.add(f);
+  assert.deepEqual(readdirSync(dir), ['2026-12-19.jsonl']);
+  assert.equal(JSON.parse(readFileSync(join(dir, '2026-12-19.jsonl'), 'utf8')).reason, 'other');
+});
+
+test('P10: flags reach the admin page, which shows the model and whether the prompt was kept', async () => {
+  const { sim, entry } = await flaggedLine();
+  const ADMIN = 'a-long-admin-token-for-tests';
+  const dataDir = mkdtempSync(join(tmpdir(), 'hamlet-flagapp-'));
+  const app = createApp({ config: DEFAULT_CONFIG, adminToken: ADMIN, dataDir });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const cfg = await (await fetch(base + '/api/config')).json();
+    assert.equal(cfg.features.flags, true);
+    const send = (body) => fetch(base + '/api/flag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await send(flagPayload(sim, entry, { reason: 'out_of_character' }))).status, 200);
+    assert.equal((await send({ line: '' })).status, 400);
+    const auth = { headers: { authorization: 'Bearer ' + ADMIN } };
+    const d = await (await fetch(base + '/api/admin/stats', auth)).json();
+    assert.equal(d.flags.total, 1);
+    assert.deepEqual(d.flags.byModel, [{ model: 'glm-5p3-flash', n: 1 }]);
+    assert.equal(d.flags.recent[0].hasPrompt, true);
+    assert.equal(d.flags.recent[0].prompt, undefined, 'the stats view leaves prompts out');
+    const full = await (await fetch(base + '/api/admin/flags', auth)).json();
+    assert.match(full.flags[0].prompt[0].content, /Hamlet/);
+    assert.equal((await fetch(base + '/api/admin/flags')).status, 401);
+    let last;
+    for (let i = 0; i < 21; i++) last = await send({ line: 'again' });
+    assert.equal(last.status, 429, 'twenty flags an hour per visitor');
+    const html = await (await fetch(base + '/admin')).text();
+    assert.ok(html.includes('id="flags"') && html.includes('id="cache"'));
+  } finally { await new Promise((r) => app.server.close(r)); }
+});

@@ -54,6 +54,10 @@
       <div class="card"><h2>Safety and alerts</h2><div id="safety" class="small"></div></div>
     </div>
     <div class="grid">
+      <div class="card"><h2>Flagged villager lines</h2><div id="flags" class="small"></div></div>
+      <div class="card"><h2>Shared small-talk cache</h2><div id="cache" class="small"></div></div>
+    </div>
+    <div class="grid">
       <div class="card"><h2>Feedback</h2><div id="feedback" class="small"></div></div>
       <div class="card"><h2>Errors</h2><div id="errors" class="small"></div></div>
     </div>
@@ -108,6 +112,11 @@
       `<div style="margin-top:6px">Why:</div>${table(sf.reasons, 'nothing caught yet')}` +
       `<div style="margin-top:8px">Alerts at ${Math.round((s.alertAt || 0.8) * 100)}% of the hourly cap${d.webhook ? ', also sent to your webhook' : ' (no webhook set)'}:</div>` +
       ((d.alerts || []).length ? d.alerts.map((a) => `<div><span class="muted">${esc(a.t.slice(5, 16).replace('T', ' '))}</span> ${esc(a.text)}</div>`).join('') : '<div class="muted">None.</div>');
+    const fl = d.flags || { total: 0, byModel: [], recent: [] };
+    $('#flags').innerHTML = `<div>${fl.total} flagged since the server started${fl.byModel.length ? ` · ${fl.byModel.map((m) => `${esc(m.model.split('/').pop())} ${m.n}`).join(', ')}` : ''}</div>` +
+      (fl.recent.length ? fl.recent.map((f) => `<div style="margin-top:8px"><b>${esc(f.reason.replace(/_/g, ' '))}</b> <span class="muted">${esc(f.at.slice(5, 16).replace('T', ' '))} · ${esc(f.villager)} · ${esc(f.intent)} · ${esc(f.lane)} · ${esc((f.servedModel || f.source).split('/').pop())}${f.latencyMs != null ? ` · ${Math.round(f.latencyMs)} ms` : ''}${f.hasPrompt ? ' · prompt kept' : ''}</span><pre>${esc(f.line)}${f.note ? '\n— ' + esc(f.note) : ''}</pre></div>`).join('') : '<div class="muted">None yet.</div>');
+    const c = s.cache || { hits: 0, misses: 0, savedUsd: 0, size: 0, hitRate: 0 };
+    $('#cache').innerHTML = `<table><tr><td>Reused lines</td><td>${c.hits}</td></tr><tr><td>New lines asked for</td><td>${c.misses}</td></tr><tr><td>Hit rate</td><td>${Math.round(c.hitRate * 100)}%</td></tr><tr><td>Saved</td><td>${usd(c.savedUsd)}</td></tr><tr><td>Lines kept</td><td>${c.size}</td></tr></table>`;
     $('#errors').innerHTML = d.errors.length ? d.errors.map((e) => `<div style="margin-bottom:8px"><b>${esc(e.where)}</b> <span class="muted">${esc(e.t.slice(5, 19).replace('T', ' '))}</span><pre>${esc(e.message)}${e.stack ? '\n' + esc(e.stack.split('\n').slice(0, 3).join('\n')) : ''}</pre></div>`).join('') : '<div class="muted">None.</div>';
   }
   async function refresh() {

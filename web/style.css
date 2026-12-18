@@ -173,6 +173,7 @@ h3 { margin: 14px 0 6px; font-size: 0.95em; color: var(--accent); }
 
 /* ---------- safety and running it (add-ons 31-41) ---------- */
 .fb-rate button.on { background: var(--accent, #c58b3a); color: #fff; border-color: transparent; }
+.flag-line { margin: 4px 0 6px; padding: 6px 10px; border-left: 3px solid var(--accent, #c58b3a); font-style: italic; }
 #editorBody textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line, #d9ccb6); background: var(--card, #fffaf1); color: inherit; resize: vertical; }
 .save-code { font-size: 1.3em; text-align: center; letter-spacing: .02em; user-select: all; }
 #saveCodeInput { min-width: 0; flex: 1; }

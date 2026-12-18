@@ -617,6 +617,7 @@ export class Sim {
       simulated, source, liveRequest: !res.simulated && !res.cached, finishReason: res.finishReason || null,
       fallback, tps: rec.tps || 0, fallbackFrom: res.fallbackFrom || null, fallbackReason: res.fallbackReason || replacementReason,
       say: reply.say, action: reply.action });
+    if (res.cached && !entry.cached) { entry.cached = true; entry.reason = 'reused from the server’s shared small-talk cache'; }
     if (fallback) this.emit('fallback', { name: v.first, from: res.fallbackFrom || model, to: model, reason: res.fallbackReason, replacementReason, ms: res.latencyMs });
     const escalate = needsEscalation(req, reply, r.lane);
     if (req.cacheKey && !res.cached && !replacementReason && !escalate && !this.talkCache.has(req.cacheKey)) {

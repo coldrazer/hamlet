@@ -1,8 +1,11 @@
 // The only place the Fireworks key is used. Enforces model allowlist,
 // call rate and spend caps; never returns the key or upstream headers.
+import { createHash } from 'node:crypto';
 import { costOf } from '../web/core/prices.js';
 import { CONTROL_TOKENS } from '../web/core/guard.js';
 import { screenInput, screenOutput, isHamletPrompt } from './safety.js';
+import { extractJson } from '../web/core/mind.js';
+import { filterReply } from '../web/core/guard.js';
 
 export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now = () => Date.now(), publicDemo = false, onAlert = () => {} }) {
   const caps = config.caps;
@@ -27,6 +30,21 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
   const buckets = new Map(); // 'YYYY-MM-DDTHH' -> { usd, calls }
   // Production add-on 2: warn the host before the hourly cap is hit.
   const alertAt = Math.min(1, Math.max(0.1, +(config.alertAt ?? 0.8)));
+  // Production add-on 4: a shared small-talk cache. Only fast-lane calls the
+  // game marks as small talk are kept, under a hash of the whole prompt with
+  // the clock rounded to the hour, so a line is only reused for exactly the
+  // same villager, place, mood, memories and news. A hit costs nothing.
+  const cacheCfg = { ttlMs: 30 * 60_000, max: 1000, ...(config.smallTalkCache || {}) };
+  const cache = new Map(); // key -> { at, text, servedModel, cost }
+  // Only a reply that parses to a real, clean line of dialogue is worth reusing.
+  const cacheableReply = (text) => {
+    if (!text) return false;
+    const obj = extractJson(text);
+    const say = typeof obj?.say === 'string' ? obj.say.trim() : '';
+    return !!say && !filterReply(say).flagged;
+  };
+  const cacheStats = { hits: 0, misses: 0, savedUsd: 0 };
+  const cacheKey = (model, messages) => createHash('sha256').update(model + '\u0000' + JSON.stringify(messages.map((m) => [m.role, m.content.replace(/\b(\d{1,2}):\d{2}\b/g, '$1:xx')]))).digest('hex');
   const countSafety = (where, reasons) => { totals.safety[where]++; for (const r of reasons) totals.safety.reasons[r] = (totals.safety.reasons[r] || 0) + 1; };
   const reject = (code, status, body) => { totals.rejected[code] = (totals.rejected[code] || 0) + 1; return { status, body: { ...body, code } }; };
   function visitorState(v) {
@@ -83,6 +101,17 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       if (vs.calls.length >= (caps.visitorCallsPerMinute ?? 90)) return throttle(vs.calls);
     }
     const laneCfg = config.lanes[lane];
+    const ckey = cacheCfg.max > 0 && lane === 'fast' && body.cacheable === true ? cacheKey(model, screened.messages) : null;
+    if (ckey) {
+      const hit = cache.get(ckey);
+      if (hit && t - hit.at < cacheCfg.ttlMs) {
+        cache.delete(ckey); cache.set(ckey, hit); // most recently used last
+        cacheStats.hits++; cacheStats.savedUsd += hit.cost;
+        minute.push(t); s.calls.push(t); vs.calls.push(t); vs.sessions.set(id, t);
+        return { status: 200, body: { text: hit.text, finishReason: 'stop', servedModel: hit.servedModel, latencyMs: 0, usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 }, costUsd: 0, cached: true, wouldCost: hit.cost, spend: spendStatus(id) } };
+      }
+      cacheStats.misses++;
+    }
     const est = Math.max(costOf(config.models?.strong || model, { prompt_tokens: Math.ceil(msgs.reduce((a, m) => a + m.content.length, 0) / 3), completion_tokens: laneCfg.maxTokens }), 0.0005);
     if (publicDemo && vs.spend.reduce((a, x) => a + x.cost, 0) + vs.pending + est > (caps.visitorHourlyUsd ?? 1.5)) return reject('cap', 429, { error: 'Spend cap reached for this visitor', spend: spendStatus(id) });
     // Production add-on 2: a daily limit per visitor too, so one person can't
@@ -187,6 +216,10 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       (vs.day ||= []).push({ t: now(), cost });
       totals.ok++; totals.spendUsd += cost; totals.msSum += latencyMs; if (fallbackFrom) totals.fallbacks++;
       noteModel(servedModel, latencyMs, cost);
+      if (ckey && cacheableReply(text) && !out1.reasons.length && !fallbackFrom && finishReason !== 'length') {
+        cache.set(ckey, { at: now(), text, servedModel, cost });
+        while (cache.size > cacheCfg.max) cache.delete(cache.keys().next().value);
+      }
       const after = spendStatus(id);
       if (after.hour >= alertAt * caps.hourlyUsd) onAlert({ kind: 'hourly', hourUsd: after.hour, capUsd: caps.hourlyUsd, at: alertAt });
       return { status: 200, body: { text, finishReason, servedModel, latencyMs, usage, costUsd: cost, spend: after, ...(out1.drop ? { replacementReason: 'reply filter' } : {}), ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}) } };
@@ -251,6 +284,7 @@ export function createProxy({ config, apiKey, env = {}, fetchImpl = fetch, now =
       sessions: sessions.size, activeSessions, visitors: visitors.size, activeVisitors, topSessions: top,
       // Production add-ons 1 to 3.
       safety: { ...totals.safety, reasons: { ...totals.safety.reasons } },
+      cache: { ...cacheStats, savedUsd: +cacheStats.savedUsd.toFixed(4), size: cache.size, hitRate: cacheStats.hits + cacheStats.misses ? +(cacheStats.hits / (cacheStats.hits + cacheStats.misses)).toFixed(3) : 0 },
       alertAt,
       models: [...byModel.entries()].map(([model, x]) => ({ model, calls: x.calls, spend: +x.spend.toFixed(4), p50: pct(x.ms, 0.5), p95: pct(x.ms, 0.95) })).sort((a, b) => b.calls - a.calls),
       hours: [...buckets.entries()].slice(-24).map(([hour, b]) => ({ hour, usd: +b.usd.toFixed(4), calls: b.calls })),

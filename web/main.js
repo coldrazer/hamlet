@@ -26,6 +26,7 @@ import { createTutorial } from './ui/tutorial.js';
 import { dailySpec, dailyScore, utcDate, cleanName, addLocal } from './core/daily.js';
 import { readWatchParams, pickFocus, focusPoint, overlayData } from './ui/spectator.js';
 import { t, applyStatic } from './core/i18n.js';
+import { createAutosave, pickResume } from './core/recover.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -102,6 +103,14 @@ async function boot() {
   state.ops = createOps({ state, $, esc, toast });
   state.tutorial = createTutorial({ $, store, getLang: () => state.settings.lang || 'en', onChange: (step) => announce(step === 'done' ? 'Tutorial finished.' : `Tutorial: ${$('#tutText').textContent}`, true) });
   $('#feedbackBtn').onclick = () => state.ops.openFeedback();
+  // Production add-on 5: a rolling copy of the game survives a refresh, a
+  // dropped connection or a server restart.
+  state.recovery = createAutosave({ store, getSim: () => state.sim, getSessionId: () => state.sessionId, skip: () => !!state.spectator });
+  setInterval(() => state.recovery.tick(), 5000);
+  addEventListener('pagehide', () => state.recovery.flush());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') state.recovery.flush(); });
+  addEventListener('offline', () => { if (state.sim && !state.sim.gameOver) toast('Connection lost. Your game is kept, and villagers use simulated replies until it’s back.', 'warn'); });
+  addEventListener('online', () => { if (state.sim && !state.sim.gameOver) toast('Back online.'); });
   state.code = () => state.sim ? scenarioCode({ seed: state.sim.seed, errand: state.sim.errand.custom ? 'custom' : state.sim.errand.id, effort: state.sim.settings.effort }) || '' : '';
   buildStart();
   readPlayCode();
@@ -194,10 +203,10 @@ function buildStart() {
   $('#startCoop').checked = !!state.coop;
   $('#startCoop').onchange = () => { state.coop = !!$('#startCoop').checked; $('#coopNote').hidden = !state.coop; };
   $('#coopNote').hidden = !state.coop;
-  const save = store.get('hamlet.save', null);
-  $('#continueBtn').hidden = !save;
-  if (save) $('#continueBtn').textContent = `Continue: ${save.label}`;
-  $('#continueBtn').onclick = () => loadGame();
+  const resume = pickResume(store);
+  $('#continueBtn').hidden = !resume;
+  if (resume) $('#continueBtn').textContent = `${resume.kind === 'recover' ? 'Resume' : 'Continue'}: ${resume.label}`;
+  $('#continueBtn').onclick = () => loadGame(null, resume);
   $('#castBtn').onclick = () => openCastEditor({ $, esc, toast });
   $('#scenarioBtn').onclick = () => openScenarioEditor({ $, esc, toast, onSaved: (sc) => { state.errand = sc ? 'custom' : 'watch'; buildStart(); } });
   $('#codeBtn').onclick = () => {
@@ -282,7 +291,7 @@ function begin(sim, { loaded = false } = {}) {
   sim.on('playerReply', () => { if (state.talkWith) refreshTalkFace(); });
   sim.on('vote', () => sound.play('vote'));
   sim.on('playerLearned', () => sound.play('learn'));
-  sim.on('gameover', (g) => { sound.play(g.win ? 'win' : 'lose'); voices.stop(); });
+  sim.on('gameover', (g) => { sound.play(g.win ? 'win' : 'lose'); voices.stop(); state.recovery?.clear(); });
   sim.on('day', () => sound.play('rooster'));
   $('#errandName').textContent = `${sim.daily ? `Today’s village (${sim.daily.date}) · ` : ''}Errand: ${sim.errand.title}${sim.companion ? ' · two players' : ''}`;
   showStart(false);
@@ -299,12 +308,16 @@ function begin(sim, { loaded = false } = {}) {
   // Add-on 42: the tutorial runs on a player's first game, or when they ask for it.
   if (!state.spectator && (state.wantTutorial || (!loaded && state.tutorial.shouldOffer()))) state.tutorial.start();
   state.wantTutorial = false;
+  state.recovery?.flush();
   announce(`${sim.errand.title}. ${describeScene(sim)} Press H for keys.`, true);
 }
 
-function loadGame(given = null) {
-  const save = given || store.get('hamlet.save', null);
+function loadGame(given = null, resume = null) {
+  const pick = given ? { save: given } : resume || pickResume(store);
+  const save = pick?.save;
   if (!save) return toast('No saved game in this browser.', 'warn');
+  // A recovered game keeps its session, so the server's caps follow it.
+  if (pick.sessionId) state.sessionId = pick.sessionId;
   try {
     const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
     const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { ...pickPrefs(state.settings), provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });

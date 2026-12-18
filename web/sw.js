@@ -1,6 +1,6 @@
 // Offline play: cache the game files so demo mode runs with no connection.
 // Live calls (api/...) always go to the network and are never cached.
-const CACHE = 'hamlet-v22';
+const CACHE = 'hamlet-v23';
 const FILES = [
   './',
   'core/config.js',
@@ -13,6 +13,7 @@ const FILES = [
   'core/prefs.js',
   'core/prices.js',
   'core/providers.js',
+  'core/recover.js',
   'core/rng.js',
   'core/router.js',
   'core/sim.js',
@@ -23,7 +24,6 @@ const FILES = [
   'icons/icon-512.png',
   'icons/icon.svg',
   'index.html',
-  'village.webp',
   'main.js',
   'manifest.webmanifest',
   'style.css',
@@ -51,6 +51,7 @@ const FILES = [
   'vendor/README.md',
   'vendor/three.LICENSE',
   'vendor/three.module.min.js',
+  'village.webp',
 ];
 
 self.addEventListener('install', (e) => {

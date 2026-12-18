@@ -16,6 +16,8 @@
     "sim:report": "node tools/sim-report.js",
     "loadtest": "node tools/loadtest.js --players 100 --seconds 30",
     "deploy:check": "node tools/deploy.js --check",
+    "deploy:check:vps": "node tools/deploy.js --check --vps",
+    "live:check": "node tools/live-check.js",
     "deploy": "node tools/deploy.js"
   }
 }

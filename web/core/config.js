@@ -29,7 +29,11 @@ export const DEFAULT_CONFIG = {
     visitorCallsPerMinute: 90,
     visitorHourlyUsd: 1.5,
     visitorGamesPerHour: 4,
+    visitorDailyUsd: 4, // production add-on 2
   },
+  // Production add-on 2: warn the host when the last hour's spend passes this
+  // share of the hourly cap (in the log, the admin page and ALERT_WEBHOOK_URL).
+  alertAt: 0.8,
   timeoutMs: 15000,
 };
 

@@ -1,7 +1,8 @@
 // The Hamlet server as a function, so tests and the load test can start it
 // on any port with a fake upstream. server.js starts the real one.
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -12,6 +13,7 @@ import { createLimiter } from './limits.js';
 import { createStats, cleanEvent } from './stats.js';
 import { createSaveStore, CODE_RE } from './saves.js';
 import { createDailyBoard } from './daily.js';
+import { createAlerter } from './alerts.js';
 import { utcDate } from '../web/core/daily.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -21,15 +23,34 @@ const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-r
 
 export function createApp({
   config, apiKey = '', env = {}, publicDemo = false, fetchImpl = fetch, now = () => Date.now(),
-  logDir = null, dataDir = null, trustProxy = false, adminToken = '', echo = false,
+  logDir = null, dataDir = null, trustProxy = false, adminToken = '', echo = false, alertFetch = fetch,
 } = {}) {
   const log = createLog({ dir: logDir, now, echo });
-  const proxy = createProxy({ config, apiKey, env, publicDemo, fetchImpl, now });
+  const alerts = createAlerter({ log, webhookUrl: env.ALERT_WEBHOOK_URL || '', fetchImpl: alertFetch, now });
+  const proxy = createProxy({ config, apiKey, env, publicDemo, fetchImpl, now, onAlert: (a) => alerts.fire(a) });
+  // Production add-on 2: the spend ledger is kept in DATA_DIR, so a restart
+  // never resets the hourly cap or a visitor's daily limit.
+  const spendFile = dataDir ? join(dataDir, 'spend.json') : null;
+  if (spendFile && existsSync(spendFile)) { try { proxy.importState(JSON.parse(readFileSync(spendFile, 'utf8'))); } catch (e) { log.error('spend-load', e); } }
+  async function saveSpend() {
+    if (!spendFile) return;
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(spendFile + '.tmp', JSON.stringify(proxy.exportState()));
+    await rename(spendFile + '.tmp', spendFile);
+  }
   const limiter = createLimiter({ now });
-  const stats = createStats();
+  const stats = createStats({ now });
   const saves = createSaveStore({ dir: dataDir ? join(dataDir, 'saves') : null, now });
   const daily = createDailyBoard({ dir: dataDir ? join(dataDir, 'daily') : null, now });
-  const salt = randomBytes(16).toString('hex'); // visitor ids change on each restart
+  // Visitor ids are a salted hash of the address. With DATA_DIR the salt is
+  // kept, so per-visitor limits hold across a restart; it never leaves the box.
+  const salt = (() => {
+    const f = dataDir ? join(dataDir, 'visitor-salt') : null;
+    try { if (f && existsSync(f)) { const v = readFileSync(f, 'utf8').trim(); if (/^[0-9a-f]{32}$/.test(v)) return v; } } catch { /* make a new one */ }
+    const v = randomBytes(16).toString('hex');
+    try { if (f) { mkdirSync(dataDir, { recursive: true }); writeFileSync(f, v, { mode: 0o600 }); } } catch { /* in memory only */ }
+    return v;
+  })();
   const adminHash = adminToken && adminToken.length >= 16 ? createHash('sha256').update(adminToken).digest() : null;
   const startedAt = now();
   const features = { feedback: true, analytics: true, cloudSave: true, logs: true, daily: true };
@@ -151,6 +172,7 @@ export function createApp({
       if (p === '/api/admin/stats' && req.method === 'GET') {
         return send(res, 200, {
           spend: proxy.adminStats(), play: stats.summary(), logCounts: log.counts(),
+          games: stats.inProgress(), alerts: alerts.recent(10), webhook: alerts.webhook,
           errors: log.recent('error', 30), feedback: log.recent('feedback', 30), guard: log.recent('guard', 10).length,
           saves: await saves.count(), upSeconds: Math.round((now() - startedAt) / 1000), memoryMb: Math.round(process.memoryUsage().rss / 1e6),
         });
@@ -186,6 +208,8 @@ export function createApp({
   // Drop expired save codes once a day.
   const pruneTimer = setInterval(() => saves.prune().catch(() => {}), 86_400_000);
   pruneTimer.unref?.();
-  server.on('close', () => clearInterval(pruneTimer));
-  return { server, proxy, log, stats, saves };
+  const spendTimer = spendFile ? setInterval(() => saveSpend().catch((e) => log.error('spend-save', e)), 30_000) : null;
+  spendTimer?.unref?.();
+  server.on('close', () => { clearInterval(pruneTimer); clearInterval(spendTimer); saveSpend().catch(() => {}); });
+  return { server, proxy, log, stats, saves, alerts, saveSpend };
 }

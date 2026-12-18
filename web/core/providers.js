@@ -272,6 +272,10 @@ export class LiveProvider {
       spend: data.spend,
       fallbackFrom: data.fallbackFrom || null,
       fallbackReason: data.fallbackReason || null,
+      // Production add-on 1: the server hid a line that stepped out of the story.
+      replacementReason: data.replacementReason || null,
+      cached: false,
+      serverCached: !!data.cached,
       simulated: false,
     };
   }

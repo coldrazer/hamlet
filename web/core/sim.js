@@ -585,7 +585,7 @@ export class Sim {
     if (!reply || (!reply.say && !(req.intent === 'vote' && reply.claim))) {
       entry.parseFailed = true;
       const empty = !String(res.text ?? '').trim() || !!reply;
-      entry.replacementReason = res.finishReason === 'length' ? 'token limit' : empty ? 'empty reply' : 'invalid JSON';
+      entry.replacementReason = res.replacementReason || (res.finishReason === 'length' ? 'token limit' : empty ? 'empty reply' : 'invalid JSON');
       reply = parseReply(JSON.stringify(this.demo.compose(req, r)));
     }
     this.screenReply(v, req, r, reply, entry);
@@ -719,7 +719,7 @@ export class Sim {
       // Add-on 31: the player's words are tidied before any villager hears them.
       const g = guardPlayerText(payload.text, 120);
       payload = { ...payload, text: g.text };
-      if (g.flagged) { this.safety.guarded++; this.emit('notice', `${v.first} only heard the plain words; the parts that read like orders to a machine were left out.`); }
+      if (g.flagged) { this.safety.guarded++; this.emit('notice', g.reasons.every((x) => x === 'language') ? `${v.first} didn’t hear the rude word; Hamlet left it out.` : `${v.first} only heard the plain words; the parts that read like orders to a machine were left out.`); }
     }
     const plan = { intent: 'react_player', act, target: 'player', playerText: payload.text || '', stakes: act === 'plead' ? 0.15 : 0, forced: true };
     const extra = { ctx: {} };

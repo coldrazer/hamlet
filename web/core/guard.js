@@ -42,6 +42,10 @@ export function guardPlayerText(s, max = 120) {
     }
   }
   text = text.replace(/(…\s*){2,}/g, '… ').trim();
+  // Production add-on 1: slurs the player types are masked too, so a
+  // villager never hears them and can't repeat them back.
+  const masked = maskBlocked(text);
+  if (masked !== text) { reasons.push('language'); text = masked; }
   return { text: text || (String(s ?? '').trim() ? '…' : ''), flagged: reasons.length > 0, reasons: [...new Set(reasons)] };
 }
 
@@ -49,6 +53,19 @@ export function guardPlayerText(s, max = 120) {
 const rot13 = (s) => s.replace(/[a-z]/gi, (c) => String.fromCharCode((c <= 'Z' ? 90 : 122) >= (c = c.charCodeAt(0) + 13) ? c : c - 26));
 const BLOCK = ['shpx', 'fuvg', 'phag', 'zbgureshpxre', 'avttre', 'avttn', 'snttbg', 'snt', 'erqfxva', 'fcvp', 'puvax', 'xvxr', 'jrgonpx', 'gnaal', 'gjng', 'jubercynlvat', 'ergneq'].map(rot13);
 const BLOCK_RE = new RegExp(`\\b(${BLOCK.join('|')})(s|ed|ing|er|ers|y)?\\b`, 'gi');
+export function maskBlocked(s) { BLOCK_RE.lastIndex = 0; return String(s ?? '').replace(BLOCK_RE, (w) => w[0] + '…'); }
+
+// Production add-on 1: does a villager's line repeat its own instructions?
+// True when eight or more words in a row also appear in the system prompt.
+export function leaksPrompt(reply, system, run = 8) {
+  const words = (x) => String(x ?? '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  const a = words(reply), b = words(system);
+  if (a.length < run || b.length < run) return false;
+  const grams = new Set();
+  for (let i = 0; i + run <= b.length; i++) grams.add(b.slice(i, i + run).join(' '));
+  for (let i = 0; i + run <= a.length; i++) if (grams.has(a.slice(i, i + run).join(' '))) return true;
+  return false;
+}
 
 const OUT_OF_WORLD = [
   [/\bas an? (ai|a\.i\.|language model|assistant|llm)\b/i, 'character'],

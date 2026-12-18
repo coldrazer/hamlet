@@ -22,8 +22,8 @@ export function cleanEvent(e) {
   };
 }
 
-export function createStats() {
-  const games = new Map(); // game -> { started, day, ended, minutes, errand, mode }
+export function createStats({ now = () => Date.now() } = {}) {
+  const games = new Map(); // game -> { started, day, ended, minutes, errand, mode, lastAt }
   const endings = {};
   const errands = {};
   const quits = {}; // 'Day 2' -> n
@@ -47,6 +47,8 @@ export function createStats() {
       quits[k] = (quits[k] || 0) + 1;
       if (e.minutes != null) lengths.push(e.minutes);
     }
+    g.lastAt = now();
+    if (e.spend != null) g.spend = e.spend;
     games.set(e.game, g);
     if (games.size > 20000) games.delete(games.keys().next().value);
     if (lengths.length > 5000) lengths.shift();
@@ -56,5 +58,15 @@ export function createStats() {
     const q = (p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0);
     return { started, ended, quit, loads, wins, medianMinutes: +q(0.5).toFixed(1), p90Minutes: +q(0.9).toFixed(1), endings, errands, quitsAt: quits };
   }
-  return { record, summary };
+  // Production add-on 3: games still being played (heard from in 30 minutes).
+  function inProgress(limit = 30) {
+    const t = now();
+    const out = [];
+    for (const [id, g] of games) {
+      if (!g.started || g.ended || g.quit || t - (g.lastAt || 0) > 1800_000) continue;
+      out.push({ game: String(id).slice(0, 6), errand: g.errand || '', mode: g.mode || 'demo', day: g.day || 1, minutesAgo: Math.round((t - g.lastAt) / 60000) });
+    }
+    return out.sort((a, b) => a.minutesAgo - b.minutesAgo).slice(0, limit);
+  }
+  return { record, summary, inProgress };
 }

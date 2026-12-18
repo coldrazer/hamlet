@@ -5,6 +5,7 @@ COPY package.json ./
 COPY server ./server
 COPY web ./web
 COPY config ./config
+COPY content ./content
 ENV NODE_ENV=production PORT=8787 HOST=0.0.0.0 PUBLIC_DEMO=1 TRUST_PROXY=1 LOG_DIR=/data/logs DATA_DIR=/data
 RUN mkdir -p /data && chown node:node /data
 USER node

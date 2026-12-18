@@ -27,6 +27,7 @@ import { dailySpec, dailyScore, utcDate, cleanName, addLocal } from './core/dail
 import { readWatchParams, pickFocus, focusPoint, overlayData } from './ui/spectator.js';
 import { t, applyStatic } from './core/i18n.js';
 import { createAutosave, pickResume } from './core/recover.js';
+import { createExtras } from './ui/prodextras.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -112,6 +113,17 @@ async function boot() {
   addEventListener('offline', () => { if (state.sim && !state.sim.gameOver) toast('Connection lost. Your game is kept, and villagers use simulated replies until it’s back.', 'warn'); });
   addEventListener('online', () => { if (state.sim && !state.sim.gameOver) toast('Back online.'); });
   state.code = () => state.sim ? scenarioCode({ seed: state.sim.seed, errand: state.sim.errand.custom ? 'custom' : state.sim.errand.id, effort: state.sim.settings.effort }) || '' : '';
+  state.extras = createExtras({ state, $, esc, toast, usd, loadGame });
+  // Production add-on 9: errands from content packs on the server.
+  state.packErrands = {};
+  if (state.features?.packs) {
+    try {
+      const r = await fetch('api/packs');
+      if (r.ok) for (const pk of (await r.json()).packs || []) for (const e of pk.errands) state.packErrands[e.key] = { ...e, cast: pk.cast, pack: pk.title };
+    } catch { /* no packs */ }
+  }
+  $('#accountBtn').hidden = !state.features?.accounts;
+  $('#accountBtn').onclick = () => state.extras.openAccount();
   buildStart();
   readPlayCode();
   wireInput();
@@ -124,7 +136,19 @@ async function boot() {
   // Add-on 48: ?watch=1 plays by itself for a stream.
   try { state.spectator = readWatchParams(location.search || ''); } catch { state.spectator = null; }
   if (state.spectator) startSpectator();
+  // Production add-on 8: ?replay=CODE opens a finished game.
+  else { const rs = await state.extras.readReplayLink(); if (rs) openReplay(rs); }
   requestAnimationFrame(loop);
+}
+
+function openReplay(save) {
+  try {
+    const sim = Sim.fromSave(save, { provider: null, settings: { ...pickPrefs(state.settings), provider: 'demo', voices: 'off' } });
+    if (!sim.gameOver) throw new Error('that game hadn’t finished');
+    state.replay = true;
+    begin(sim, { loaded: true });
+    showEnd(sim.gameOver);
+  } catch (err) { state.replay = false; toast(`That replay couldn’t be opened: ${err.message}`, 'warn'); }
 }
 
 function startSpectator() {
@@ -163,7 +187,9 @@ function buildStart() {
   const custom = store.get('hamlet.scenario', null);
   const list = Object.values(ERRANDS);
   if (custom) list.push({ id: 'custom', title: `Yours: ${custom.title}`, blurb: custom.blurb || custom.motion });
+  for (const [key, pe] of Object.entries(state.packErrands || {})) list.push({ id: key, title: pe.scenario.title, blurb: `${pe.pack}: ${pe.scenario.blurb || pe.scenario.motion}`, art: 'custom' });
   if (state.errand === 'custom' && !custom) state.errand = 'watch';
+  if (String(state.errand).startsWith('pack:') && !state.packErrands?.[state.errand]) state.errand = 'watch';
   function choose(e) {
     state.errand = e.id;
     $('#errandBlurb').textContent = e.blurb;
@@ -172,7 +198,7 @@ function buildStart() {
   for (const e of list) {
     const b = document.createElement('button');
     b.dataset.id = e.id;
-    b.innerHTML = `<svg aria-hidden="true" viewBox="0 0 40 40">${ERRAND_ART[e.id]}</svg><b>${esc(e.title)}</b>`;
+    b.innerHTML = `<svg aria-hidden="true" viewBox="0 0 40 40">${ERRAND_ART[e.art || e.id]}</svg><b>${esc(e.title)}</b>`;
     b.onclick = () => choose(e);
     cards.appendChild(b);
   }
@@ -217,7 +243,10 @@ function buildStart() {
   };
   $('#saveCodeBtn').onclick = async () => { const save = await state.ops.loadFromCode($('#saveCodeInput').value); if (save) loadGame(save); };
   $('#saveCodeInput').onkeydown = (e) => { if (e.key === 'Enter') $('#saveCodeBtn').click(); };
-  $('#againBtn').onclick = () => { $('#endScreen').hidden = true; showStart(true); };
+  $('#againBtn').onclick = () => {
+    if (state.replay) { state.replay = false; try { history.replaceState(null, '', location.pathname); } catch { /* no history */ } }
+    $('#endScreen').hidden = true; showStart(true);
+  };
   // Add-ons 42 and 43 from the start screen.
   $('#howBtn').onclick = () => { state.wantTutorial = true; startGame(); };
   $('#startSettingsBtn').onclick = () => openSettingsDialog();
@@ -230,11 +259,14 @@ function startGame() {
   state.settings.effort = $('#startEffort').value;
   if (state.serverCaps) state.settings.sessionCapUsd = state.serverCaps.sessionUsd;
   const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
-  const scenario = state.errand === 'custom' ? store.get('hamlet.scenario', null) : null;
-  const castEdits = store.get('hamlet.cast', null);
+  const pack = state.packErrands?.[state.errand] || null;
+  const scenario = pack ? pack.scenario : state.errand === 'custom' ? store.get('hamlet.scenario', null) : null;
+  const castEdits = pack?.cast || store.get('hamlet.cast', null);
   const daily = state.daily && !scenario && state.daily.seed === seed ? state.daily : null;
   const sim = new Sim({ seed, errand: scenario ? undefined : state.errand, scenario, castEdits: daily ? null : castEdits, settings: state.settings, provider, coop: !!state.coop, config: state.serverModels ? { models: state.serverModels } : undefined });
   if (daily) sim.daily = { date: daily.date };
+  if (pack) sim.packKey = pack.key;
+  state.replay = false;
   begin(sim);
 }
 
@@ -243,7 +275,7 @@ function begin(sim, { loaded = false } = {}) {
   state.sim = sim;
   sim.gameId ||= Math.random().toString(36).slice(2, 12);
   sim.startedAtMs = performance.now();
-  state.ops?.event(loaded ? 'load' : 'start');
+  if (!state.replay) state.ops?.event(loaded ? 'load' : 'start');
   state.settings = sim.settings;
   state.selected = null;
   state.flashes.clear();
@@ -258,6 +290,7 @@ function begin(sim, { loaded = false } = {}) {
     toast(`${tr('toast.day', { day: d })} ${WEATHER[sim.weather]?.label || ''}.`);
     state.ops?.event('day');
     if (!state.spectator && store.set('hamlet.save', sim.toSave())) toast(tr('toast.saved'));
+    if (!state.spectator) state.extras?.cloudSave(sim, { quiet: true });
   });
   sim.on('quest', (q) => toast(q.status === 'done' ? `Favour done for ${sim.byId[q.giver].first}.` : `${sim.byId[q.giver].first} asked a favour. It’s in your Journal.`));
   let lastFallbackToast = -99;
@@ -321,6 +354,7 @@ function loadGame(given = null, resume = null) {
   try {
     const provider = state.live ? new LiveProvider({ sessionId: state.sessionId }) : null;
     const sim = Sim.fromSave(save, { provider, config: state.serverModels ? { models: state.serverModels } : undefined, settings: { ...pickPrefs(state.settings), provider: state.live ? save.sim.settings?.provider || 'demo' : 'demo' } });
+    state.replay = false;
     begin(sim, { loaded: true });
     toast(`Loaded: ${save.label}.`);
   } catch (err) {
@@ -945,6 +979,7 @@ function loop(now) {
         sim.companion.input.x = x * c + y * s; sim.companion.input.y = y * c - x * s;
       }
     }
+    if (!sim.paused) sim.playedMs = (sim.playedMs || 0) + dt * 1000; // real time played, for the weekly board
     sim.step(dt / 2); sim.step(dt / 2);
     const talkV = state.talkWith;
     if (talkV && sim.distTo(talkV, talkBody()) > 4) closeTalk();
@@ -1259,7 +1294,12 @@ function renderSettings(target = $('#tab-settings'), { dialog = false } = {}) {
   on('tutBtn', () => { closeEditor(); if (state.sim && !state.sim.gameOver) state.tutorial.start(); else { state.wantTutorial = true; toast('The tutorial starts when you enter the village.'); } });
   if (!inGame) return;
   on('newGameBtn', () => { state.sim = null; state.keys.clear(); state.keys2?.clear(); buildStart(); });
-  on('saveBtn', () => { if (!state.sim) return; toast(store.set('hamlet.save', state.sim.toSave()) ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', ''); });
+  on('saveBtn', async () => {
+    if (!state.sim || state.replay) return;
+    const here = store.set('hamlet.save', state.sim.toSave());
+    if (here && state.extras?.signedIn() && await state.extras.cloudSave(state.sim)) return;
+    toast(here ? 'Game saved in this browser.' : 'This browser won’t let Hamlet save.', '');
+  });
   on('loadBtn', () => loadGame());
   if (state.features?.cloudSave) on('codeSaveBtn', () => state.ops.saveToCode());
   on('fbBtn2', () => state.ops.openFeedback());
@@ -1524,7 +1564,9 @@ function showEnd(g) {
   $('#endReason').textContent = g.reason;
   const found = store.get('hamlet.endings', {});
   const fresh = g.ending && !found[g.ending];
-  if (g.ending) { found[g.ending] = (found[g.ending] || 0) + 1; store.set('hamlet.endings', found); }
+  if (g.ending && !state.replay) { found[g.ending] = (found[g.ending] || 0) + 1; store.set('hamlet.endings', found); }
+  $('#replayNote').hidden = !state.replay;
+  if (state.replay) $('#replayNote').textContent = `You’re looking at someone’s finished game: ${sim.errand.title}, seed ${sim.seed}. The village behind this card is as they left it.`;
   const code = scenarioCode({ seed: sim.seed, errand: sim.errand.custom ? 'custom' : sim.errand.id, effort: sim.settings.effort });
   $('#endEnding').innerHTML = g.ending ? `<b>${esc(g.endingTitle)}</b>${fresh ? ' <span class="tag">new ending</span>' : ''} <span class="muted">${esc(g.endingLine)} Endings found: ${Object.keys(found).length} of ${Object.keys(ENDINGS).length}.</span>${g.favours ? ` <span class="muted">Favours done: ${g.favours}.</span>` : ''}` : '';
   $('#endCode').innerHTML = code ? `Replay this village with code <b>${code}</b> <button id="copyCode">Copy link</button>` : 'Share your errand from the start screen with its HAMS1 code.';
@@ -1532,7 +1574,7 @@ function showEnd(g) {
     const url = `${location.origin || ''}${location.pathname || ''}?play=${code}`;
     try { await navigator.clipboard.writeText(url); toast('Link copied.'); } catch { toast(url); }
   };
-  if (store.get('hamlet.save', null)?.sim?.seed === sim.seed) store.del('hamlet.save');
+  if (!state.replay && store.get('hamlet.save', null)?.sim?.seed === sim.seed) store.del('hamlet.save');
   $('#endStats').innerHTML = `<div class="stats">
     <div class="stat"><div class="k">Thoughts</div><div class="v">${s.calls}</div></div>
     <div class="stat"><div class="k">Fast lane</div><div class="v">${(s.fastShare * 100).toFixed(0)}%</div></div>
@@ -1545,7 +1587,9 @@ function showEnd(g) {
   $('#endReport').innerHTML = reportHtml(rep, { esc, usd });
   $('#reportDownload').onclick = () => downloadJson(rep, `hamlet-nexus-report-${rep.seed}.json`);
   try { state.recap.show(g); } catch (err) { console.warn('recap card', err); }
-  renderDaily(sim, g).catch((err) => console.warn('daily', err));
+  if (state.replay) $('#dailyBox').hidden = true; else renderDaily(sim, g).catch((err) => console.warn('daily', err));
+  state.extras?.renderWeekly(sim, g).catch((err) => console.warn('weekly', err));
+  state.extras?.wireReplayButton(sim);
   try { paintVoteMap(sim); } catch (err) { console.warn('vote map', err); }
   $('#endScreen').hidden = false;
 }

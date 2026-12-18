@@ -6,6 +6,7 @@
 //   TRUST_PROXY=1     behind a host's proxy: read the visitor from its header
 //   LOG_DIR, DATA_DIR where logs and save codes go (default ./logs, ./data)
 //   ALERT_WEBHOOK_URL optional: spend alerts are also posted here as JSON
+//   PACKS_DIR         content packs folder (default ./content/packs)
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +41,7 @@ const { server } = createApp({
   trustProxy: env.TRUST_PROXY === '1',
   logDir: env.LOG_DIR || join(root, 'logs'),
   dataDir: env.DATA_DIR || join(root, 'data'),
+  packsDir: env.PACKS_DIR || join(root, 'content', 'packs'),
 });
 const port = +(env.PORT || 8787);
 server.listen(port, env.HOST || undefined, () => {

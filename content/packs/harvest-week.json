@@ -1,0 +1,34 @@
+{
+  "id": "harvest-week",
+  "title": "Harvest week",
+  "by": "Hamlet",
+  "about": "Two errands for the busiest week of the year, with the bakery and the mill under new hands.",
+  "errands": [
+    {
+      "type": "yesno",
+      "title": "Share the late harvest",
+      "blurb": "Rain flattened half the east field. Convince the village to pool what's left of the grain so no household goes short this winter.",
+      "motion": "Should Hamlet pool this year's grain in one store?",
+      "mine": "yes",
+      "rumors": [
+        { "about": "tobin", "claim": "Tobin hid three sacks of grain in his loft before the storm.", "knowers": 3 },
+        { "about": "liesel", "claim": "Liesel has a buyer in town paying double for grain this month.", "knowers": 2 }
+      ]
+    },
+    {
+      "type": "choose",
+      "title": "Pick the harvest reeve",
+      "blurb": "Someone has to keep the tally at the threshing floor. Get your pick chosen as reeve for the week.",
+      "motion": "Who should keep the harvest tally?",
+      "candidates": ["sela", "hester", "garrick"],
+      "mine": "sela",
+      "rumors": [
+        { "about": "garrick", "claim": "Garrick lost count of the horseshoes he owes the farmers.", "knowers": 4 }
+      ]
+    }
+  ],
+  "cast": {
+    "odile": { "name": "Rosalind", "role": "harvest baker", "voice": "warm, hurried, always floured to the elbow" },
+    "juniper": { "role": "mill hand", "voice": "quiet, quick to notice who carries what" }
+  }
+}
